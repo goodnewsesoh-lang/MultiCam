@@ -1,0 +1,54 @@
+using System;
+using System.Reflection;
+using System.Threading;
+using System.Windows.Forms;
+
+[assembly: AssemblyTitle("MultiCam")]
+[assembly: AssemblyProduct("MultiCam")]
+[assembly: AssemblyVersion("1.0.0.0")]
+
+namespace MultiCam
+{
+    static class Program
+    {
+        [STAThread]
+        static int Main(string[] args)
+        {
+            Application.EnableVisualStyles();
+            Application.SetCompatibleTextRenderingDefault(false);
+
+            if (args.Length >= 3 && args[0] == "--selftest")
+                return SelfTest.Run(args[1], args[2]);
+
+            bool first;
+            using (var mutex = new Mutex(true, "MultiCam.SingleInstance", out first))
+            {
+                if (!first)
+                {
+                    MessageBox.Show("MultiCam is already open.", "MultiCam");
+                    return 0;
+                }
+
+                var settings = Settings.Load();
+                using (var studio = new Studio(settings.Width, settings.Height))
+                {
+                    studio.Fade = settings.Fade;
+                    PhoneServer server;
+                    try { server = new PhoneServer(studio); }
+                    catch (Exception e)
+                    {
+                        MessageBox.Show("MultiCam could not open its network port.\n\n" + e.Message, "MultiCam");
+                        return 1;
+                    }
+                    using (server)
+                    {
+                        if (studio.CameraError != null)
+                            MessageBox.Show(studio.CameraError, "MultiCam", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                        Application.Run(new MainForm(studio, settings));
+                    }
+                }
+            }
+            return 0;
+        }
+    }
+}

@@ -1,0 +1,126 @@
+name: Build MultiCam
+
+on:
+  push:
+  workflow_dispatch:
+
+jobs:
+  android:
+    name: Phone app (APK)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.9'
+      - name: Build the APK
+        working-directory: android
+        env:
+          VERSION_CODE: ${{ github.run_number }}
+        run: gradle assembleDebug --stacktrace
+      - run: cp android/app/build/outputs/apk/debug/app-debug.apk MultiCam-Camera.apk
+      - uses: actions/upload-artifact@v7
+        with:
+          name: MultiCam-Phone-App
+          path: MultiCam-Camera.apk
+
+  windows:
+    name: Windows client
+    # Visual Studio 2022 can still build for Windows 8. Newer versions cannot.
+    runs-on: windows-2022
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Get the virtual camera library (Softcam, MIT license)
+        uses: actions/checkout@v7
+        with:
+          repository: tshino/softcam
+          ref: fa38d892bd931b761588f9b7641ba49f006953f0
+          path: softcam
+
+      - uses: microsoft/setup-msbuild@v3
+
+      - name: Build the camera driver
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $f = 'softcam\src\softcam\softcam.cpp'
+          (Get-Content $f -Raw).Replace('L"DirectShow Softcam";', 'L"MultiCam Camera";') | Set-Content $f
+          $p = 'softcam\src\softcam\softcam.vcxproj'
+          (Get-Content $p -Raw).Replace('msvcrt.lib;', '') | Set-Content $p
+          @'
+          <Project>
+            <ItemDefinitionGroup>
+              <ClCompile>
+                <RuntimeLibrary>MultiThreaded</RuntimeLibrary>
+                <PreprocessorDefinitions>_WIN32_WINNT=0x0602;WINVER=0x0602;%(PreprocessorDefinitions)</PreprocessorDefinitions>
+              </ClCompile>
+            </ItemDefinitionGroup>
+          </Project>
+          '@ | Set-Content softcam\Directory.Build.targets
+          msbuild softcam\src\softcam\softcam.vcxproj /m /p:Configuration=Release /p:Platform=Win32 "/p:SolutionDir=$PWD\softcam\\"
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+
+      - name: Build MultiCam.exe for Windows 8 (.NET Framework 4.5)
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          Invoke-WebRequest https://www.nuget.org/api/v2/package/Microsoft.NETFramework.ReferenceAssemblies.net45/1.0.3 -OutFile refs.zip
+          Expand-Archive refs.zip refs
+          $net = "$PWD\refs\build\.NETFramework\v4.5"
+          $vs = & "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe" -latest -property installationPath
+          $csc = "$vs\MSBuild\Current\Bin\Roslyn\csc.exe"
+          New-Item -ItemType Directory out | Out-Null
+          $references = 'mscorlib','System','System.Core','System.Drawing','System.Windows.Forms' | ForEach-Object { "/reference:$net\$_.dll" }
+          & $csc /noconfig /nostdlib+ /nologo /optimize+ /platform:x86 /target:winexe /win32icon:windows\app.ico /out:out\MultiCam.exe $references windows\*.cs
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+          Copy-Item softcam\dist\bin\Win32\softcam.dll out\
+          Copy-Item softcam\LICENSE out\Softcam-LICENSE.txt
+          Copy-Item windows\scripts\*.bat out\
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Test with three imitation phones
+        shell: pwsh
+        timeout-minutes: 5
+        run: |
+          $ErrorActionPreference = 'Stop'
+          javac -d fake android\app\src\main\java\com\multicam\camera\StreamClient.java ci\FakePhone.java
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+          Copy-Item out test -Recurse
+          $app = Start-Process "$PWD\test\MultiCam.exe" -ArgumentList '--selftest', "$PWD\screens", "$PWD\selftest.log" -WorkingDirectory "$PWD\test" -PassThru
+          $null = $app.Handle
+          $phones = Start-Process java -ArgumentList '-cp', 'fake', 'FakePhone' -PassThru -NoNewWindow
+          if (-not $app.WaitForExit(150000)) { $app.Kill(); Write-Host 'Timed out' }
+          if (-not $phones.HasExited) { $phones.Kill() }
+          Get-Content selftest.log
+          if ($app.ExitCode -ne 0) { exit 1 }
+
+      - name: Test the installer
+        shell: cmd
+        run: |
+          cd out
+          call Install-MultiCam.bat < nul
+          if errorlevel 1 exit /b 1
+          if not exist "%ProgramFiles%\MultiCam\MultiCam.exe" exit /b 1
+          call Uninstall-MultiCam.bat < nul
+          if errorlevel 1 exit /b 1
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: MultiCam-Windows
+          path: out/
+
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: Test-Screenshots
+          path: screens/
+          if-no-files-found: ignore
