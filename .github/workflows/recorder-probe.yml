@@ -1,0 +1,33 @@
+name: Recorder probe (temporary)
+on:
+  workflow_dispatch:
+  push:
+    branches: [ build-v2 ]
+jobs:
+  probe:
+    runs-on: windows-2022
+    steps:
+      - uses: actions/checkout@v7
+      - name: Does this Windows have Media Foundation?
+        shell: pwsh
+        run: |
+          Get-WindowsFeature *Media* | Format-Table Name, InstallState
+          Get-ChildItem C:\Windows\System32\mfh264enc.dll, C:\Windows\System32\mfreadwrite.dll -ErrorAction Continue | Format-Table Name, Length
+      - name: Build recorder (32-bit) and its test
+        shell: cmd
+        run: |
+          for /f "usebackq delims=" %%i in (`"%ProgramFiles(x86)%\Microsoft Visual Studio\Installer\vswhere.exe" -latest -property installationPath`) do set "VS=%%i"
+          call "%VS%\VC\Auxiliary\Build\vcvarsall.bat" x86 || exit /b 1
+          mkdir out
+          cl /nologo /LD /O2 /MT /EHsc /D_WIN32_WINNT=0x0602 /DWINVER=0x0602 native\mcrec.cpp /Fe:out\mcrec.dll /link /SUBSYSTEM:WINDOWS,6.02 || exit /b 1
+          cl /nologo /O2 /MT /EHsc /D_WIN32_WINNT=0x0602 native\mcrec_test.cpp /Fe:out\mcrec_test.exe /link out\mcrec.lib /SUBSYSTEM:CONSOLE,6.02 || exit /b 1
+          dumpbin /dependents out\mcrec.dll
+      - name: Run the recorder test
+        shell: pwsh
+        run: |
+          Push-Location out
+          .\mcrec_test.exe "$PWD\probe.mp4"
+          $code = $LASTEXITCODE
+          Get-ChildItem *.mp4 | Format-Table Name, Length
+          Pop-Location
+          if ($code -ne 0) { exit 1 }
