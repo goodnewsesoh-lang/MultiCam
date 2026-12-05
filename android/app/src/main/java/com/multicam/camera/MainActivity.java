@@ -14,6 +14,7 @@ import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
+import android.os.Vibrator;
 import android.text.InputFilter;
 import android.view.Gravity;
 import android.view.Surface;
@@ -29,6 +30,7 @@ import android.widget.FrameLayout;
 import android.widget.LinearLayout;
 import android.widget.TextView;
 
+import java.util.ArrayList;
 import java.util.UUID;
 
 public class MainActivity extends Activity
@@ -51,6 +53,11 @@ public class MainActivity extends Activity
     private TextView onAir;
     private TextView hint;
     private View tally;
+    private LinearLayout messageBox;
+    private TextView messageText;
+    private TextView messageMore;
+    private final ArrayList<Object[]> messages = new ArrayList<Object[]>();   // {id, text}
+    private byte[] lastCaps;
     private boolean surfaceReady;
     private boolean resumed;
     private int previewWidth = 4;
@@ -148,6 +155,45 @@ public class MainActivity extends Activity
         FrameLayout.LayoutParams low = new FrameLayout.LayoutParams(-2, -2, Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL);
         low.setMargins(dp(14), 0, dp(120), dp(14));
         root.addView(hint, low);
+
+        messageBox = new LinearLayout(this);
+        messageBox.setOrientation(LinearLayout.VERTICAL);
+        messageBox.setBackground(rounded(Color.argb(235, 20, 24, 34), 20));
+        messageBox.setPadding(dp(20), dp(16), dp(20), dp(16));
+        messageBox.setVisibility(View.GONE);
+        TextView from = new TextView(this);
+        from.setText("MESSAGE FROM THE LAPTOP");
+        from.setTextColor(Color.rgb(139, 149, 170));
+        from.setTextSize(12);
+        messageBox.addView(from);
+        messageText = new TextView(this);
+        messageText.setTextColor(Color.WHITE);
+        messageText.setTextSize(30);
+        messageText.setPadding(0, dp(8), 0, dp(12));
+        messageBox.addView(messageText);
+        messageMore = new TextView(this);
+        messageMore.setTextColor(WARN);
+        messageMore.setTextSize(13);
+        messageBox.addView(messageMore);
+        LinearLayout answers = new LinearLayout(this);
+        answers.setOrientation(LinearLayout.HORIZONTAL);
+        Button ok = button("OK", new View.OnClickListener() {
+            @Override public void onClick(View v) { answerMessage(2); }
+        });
+        ok.setBackground(rounded(GOOD, 14));
+        ok.setTextSize(18);
+        Button cannot = button("Can't", new View.OnClickListener() {
+            @Override public void onClick(View v) { answerMessage(3); }
+        });
+        cannot.setTextSize(18);
+        LinearLayout.LayoutParams okParams = new LinearLayout.LayoutParams(0, dp(56), 2);
+        okParams.setMargins(0, 0, dp(10), 0);
+        answers.addView(ok, okParams);
+        answers.addView(cannot, new LinearLayout.LayoutParams(0, dp(56), 1));
+        messageBox.addView(answers, new LinearLayout.LayoutParams(-1, -2));
+        FrameLayout.LayoutParams centre = new FrameLayout.LayoutParams(-1, -2, Gravity.CENTER);
+        centre.setMargins(dp(24), 0, dp(130), 0);
+        root.addView(messageBox, centre);
 
         LinearLayout side = new LinearLayout(this);
         side.setOrientation(LinearLayout.VERTICAL);
@@ -260,9 +306,47 @@ public class MainActivity extends Activity
                     }
                 });
             }
+            @Override public void onMessage(final int id, final String text) {
+                post(new Runnable() {
+                    @Override public void run() { showMessage(id, text); }
+                });
+            }
+            @Override public void onSetting(final char key, final int value) {
+                // the camera has its own thread, so this can be applied right away
+                camera.applySetting(key, value);
+            }
         });
         client = mine[0];
+        if (lastCaps != null) client.setCaps(lastCaps);
         client.start();
+    }
+
+    private void showMessage(int id, String text) {
+        messages.add(new Object[] { Integer.valueOf(id), text });
+        try {
+            Vibrator vibrator = (Vibrator) getSystemService(Context.VIBRATOR_SERVICE);
+            if (vibrator != null) vibrator.vibrate(new long[] { 0, 250, 120, 250 }, -1);
+        } catch (Exception ignored) { }
+        refreshMessage();
+    }
+
+    private void refreshMessage() {
+        if (messages.isEmpty()) {
+            messageBox.setVisibility(View.GONE);
+            return;
+        }
+        messageText.setText((String) messages.get(0)[1]);
+        int more = messages.size() - 1;
+        messageMore.setText(more > 0 ? more + " more waiting" : "");
+        messageBox.setVisibility(View.VISIBLE);
+    }
+
+    /** status: 2 OK, 3 can't. */
+    private void answerMessage(int status) {
+        if (messages.isEmpty()) return;
+        Object[] message = messages.remove(0);
+        if (client != null) client.reply(((Integer) message[0]).intValue(), status);
+        refreshMessage();
     }
 
     private void stopStream() {
@@ -411,6 +495,8 @@ public class MainActivity extends Activity
     public void onCameraReady(final int w, final int h) {
         ui.post(new Runnable() {
             @Override public void run() {
+                lastCaps = camera.getCaps();
+                if (client != null) client.setCaps(lastCaps);
                 previewWidth = w;
                 previewHeight = h;
                 showHint(null);

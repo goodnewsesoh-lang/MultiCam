@@ -29,6 +29,13 @@ public class CameraSource implements StreamClient.Source, Camera.PreviewCallback
     // used only on the camera thread
     private Camera camera;
     private int sensorOrientation;
+    // picture settings chosen on the laptop; they stay when the camera is flipped or restarted
+    private int wantBrightness;
+    private int wantWhiteBalance;
+    private boolean wantExposureLock;
+    private boolean wantWhiteLock;
+    private boolean wantFocusLock;
+    private volatile byte[] caps = new byte[4];
 
     // shared with the stream thread, guarded by "lock"
     private final Object lock = new Object();
@@ -57,6 +64,9 @@ public class CameraSource implements StreamClient.Source, Camera.PreviewCallback
     }
 
     public boolean isFront() { return front; }
+
+    /** What this camera can do: flags, white balance modes, 0, 0. See windows/Server.cs. */
+    public byte[] getCaps() { return caps; }
 
     public void open(final SurfaceHolder holder, final boolean useFront, final boolean hd, final int degrees) {
         front = useFront;
@@ -94,6 +104,13 @@ public class CameraSource implements StreamClient.Source, Camera.PreviewCallback
                 p.setFocusMode(Camera.Parameters.FOCUS_MODE_CONTINUOUS_VIDEO);
             }
             camera.setParameters(p);
+            caps = readCaps(p);
+            try {
+                // the laptop's picture settings; if the phone refuses them, the camera still starts
+                Camera.Parameters wanted = camera.getParameters();
+                applyWanted(wanted);
+                camera.setParameters(wanted);
+            } catch (Exception ignored) { }
             synchronized (lock) {
                 width = size.width;
                 height = size.height;
@@ -172,18 +189,95 @@ public class CameraSource implements StreamClient.Source, Camera.PreviewCallback
 
     public void toggleTorch() {
         handler.post(new Runnable() {
+            @Override public void run() { toggleTorchNow(); }
+        });
+    }
+
+    private void toggleTorchNow() {
+        try {
+            if (camera == null) return;
+            Camera.Parameters p = camera.getParameters();
+            List<String> modes = p.getSupportedFlashModes();
+            if (modes == null || !modes.contains(Camera.Parameters.FLASH_MODE_TORCH)) return;
+            boolean on = Camera.Parameters.FLASH_MODE_TORCH.equals(p.getFlashMode());
+            p.setFlashMode(on ? Camera.Parameters.FLASH_MODE_OFF : Camera.Parameters.FLASH_MODE_TORCH);
+            camera.setParameters(p);
+        } catch (Exception ignored) { }
+    }
+
+    /**
+     * A picture setting from the laptop: E brightness (-100 to 100), W white balance (0 to 4),
+     * X brightness lock, Y colour lock, F focus lock, J light on/off.
+     */
+    public void applySetting(final char key, final int value) {
+        handler.post(new Runnable() {
             @Override public void run() {
+                if (key == 'E') wantBrightness = Math.max(-100, Math.min(100, value));
+                else if (key == 'W') wantWhiteBalance = value;
+                else if (key == 'X') wantExposureLock = value != 0;
+                else if (key == 'Y') wantWhiteLock = value != 0;
+                else if (key == 'F') wantFocusLock = value != 0;
+                else if (key == 'J') { toggleTorchNow(); return; }
+                else return;
                 try {
                     if (camera == null) return;
                     Camera.Parameters p = camera.getParameters();
-                    List<String> modes = p.getSupportedFlashModes();
-                    if (modes == null || !modes.contains(Camera.Parameters.FLASH_MODE_TORCH)) return;
-                    boolean on = Camera.Parameters.FLASH_MODE_TORCH.equals(p.getFlashMode());
-                    p.setFlashMode(on ? Camera.Parameters.FLASH_MODE_OFF : Camera.Parameters.FLASH_MODE_TORCH);
+                    applyWanted(p);
                     camera.setParameters(p);
                 } catch (Exception ignored) { }
             }
         });
+    }
+
+    private static String whiteBalanceName(int mode) {
+        switch (mode) {
+            case 1: return Camera.Parameters.WHITE_BALANCE_DAYLIGHT;
+            case 2: return Camera.Parameters.WHITE_BALANCE_CLOUDY_DAYLIGHT;
+            case 3: return Camera.Parameters.WHITE_BALANCE_INCANDESCENT;
+            case 4: return Camera.Parameters.WHITE_BALANCE_FLUORESCENT;
+            default: return Camera.Parameters.WHITE_BALANCE_AUTO;
+        }
+    }
+
+    /** Puts the laptop's settings into the parameters. A setting this phone lacks is skipped. */
+    private void applyWanted(Camera.Parameters p) {
+        int min = p.getMinExposureCompensation();
+        int max = p.getMaxExposureCompensation();
+        if (min != max) {
+            float steps = wantBrightness >= 0 ? wantBrightness * max / 100f : wantBrightness * -min / 100f;
+            p.setExposureCompensation(Math.round(steps));
+        }
+        List<String> balances = p.getSupportedWhiteBalance();
+        String balance = whiteBalanceName(wantWhiteBalance);
+        if (balances != null && balances.contains(balance)) p.setWhiteBalance(balance);
+        if (p.isAutoExposureLockSupported()) p.setAutoExposureLock(wantExposureLock);
+        if (p.isAutoWhiteBalanceLockSupported()) p.setAutoWhiteBalanceLock(wantWhiteLock);
+        List<String> focus = p.getSupportedFocusModes();
+        if (focus != null) {
+            String mode = wantFocusLock ? Camera.Parameters.FOCUS_MODE_AUTO : Camera.Parameters.FOCUS_MODE_CONTINUOUS_VIDEO;
+            if (focus.contains(mode)) p.setFocusMode(mode);
+        }
+    }
+
+    private static byte[] readCaps(Camera.Parameters p) {
+        int flags = 0;
+        if (p.isAutoExposureLockSupported()) flags |= 1;
+        if (p.isAutoWhiteBalanceLockSupported()) flags |= 2;
+        List<String> flash = p.getSupportedFlashModes();
+        if (flash != null && flash.contains(Camera.Parameters.FLASH_MODE_TORCH)) flags |= 4;
+        if (p.isZoomSupported()) flags |= 8;
+        if (p.getMinExposureCompensation() != p.getMaxExposureCompensation()) flags |= 16;
+        List<String> focus = p.getSupportedFocusModes();
+        if (focus != null && focus.contains(Camera.Parameters.FOCUS_MODE_AUTO)
+                && focus.contains(Camera.Parameters.FOCUS_MODE_CONTINUOUS_VIDEO)) flags |= 32;
+        int balanceMask = 0;
+        List<String> balances = p.getSupportedWhiteBalance();
+        if (balances != null) {
+            for (int i = 0; i < 5; i++) {
+                if (balances.contains(whiteBalanceName(i))) balanceMask |= 1 << i;
+            }
+        }
+        return new byte[] { (byte) flags, (byte) balanceMask, 0, 0 };
     }
 
     /** Stops the camera and waits, so the screen can safely go away. */

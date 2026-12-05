@@ -45,6 +45,16 @@ namespace MultiCam
 
         public Phone(string id, int slot) { Id = id; Slot = slot; }
 
+        // what this phone's camera can do, as reported by the phone app
+        public volatile bool CapsKnown;
+        public volatile int CapFlags;
+        public volatile int CapWhiteBalance;
+
+        public const int CapExposureLock = 1, CapWhiteLock = 2, CapTorch = 4, CapZoom = 8, CapBrightness = 16, CapFocusLock = 32;
+
+        public bool Can(int flag) { return !CapsKnown || (CapFlags & flag) != 0; }
+        public bool CanWhiteBalance(int mode) { return mode == 0 || !CapsKnown || (CapWhiteBalance & (1 << mode)) != 0; }
+
         public bool Online { get { return Link != null; } }
         public long FrameCount { get { lock (frameLock) return frameCount; } }
         public bool HasFrame { get { lock (frameLock) return frame != null; } }
@@ -113,6 +123,8 @@ namespace MultiCam
         public readonly int Height;
         public volatile bool Fade;
         public string CameraError { get; private set; }
+        public readonly ProfileStore Profiles;
+        public readonly MessageCenter Messages;
 
         readonly List<Phone> phones = new List<Phone>();
         Phone program;
@@ -131,6 +143,8 @@ namespace MultiCam
         {
             Width = width;
             Height = height;
+            Profiles = new ProfileStore(System.IO.Path.Combine(Settings.DataFolder, "cameras.txt"));
+            Messages = new MessageCenter(this, Settings.DataFolder);
             output = new Bitmap(width, height, PixelFormat.Format24bppRgb);
             fadeFrom = new Bitmap(width, height, PixelFormat.Format24bppRgb);
             using (var g = Graphics.FromImage(output)) g.Clear(Color.Black);
@@ -218,6 +232,7 @@ namespace MultiCam
             }
             if (old != null) old.Close();
             SendModes();
+            SendProfile(phone);
             return phone;
         }
 
@@ -246,6 +261,91 @@ namespace MultiCam
                     if (p.Link != null)
                         work.Add(new KeyValuePair<Connection, char>(p.Link, p == program ? 'L' : 'P'));
             foreach (var item in work) item.Key.Send(item.Value);
+        }
+
+        /// <summary>Sends every saved picture setting of a phone (used when it connects).</summary>
+        public void SendProfile(Phone phone)
+        {
+            var link = phone.Link;
+            if (link == null || link.Version < 2) return;
+            var p = Profiles.Get(phone.Id);
+            link.SendSetting('E', p.Brightness);
+            link.SendSetting('W', p.WhiteBalance);
+            link.SendSetting('X', p.LockExposure ? 1 : 0);
+            link.SendSetting('Y', p.LockWhite ? 1 : 0);
+            link.SendSetting('F', p.LockFocus ? 1 : 0);
+        }
+
+        void Send(Phone phone, char key, int value)
+        {
+            var link = phone.Link;
+            if (link != null && link.Version >= 2) link.SendSetting(key, value);
+        }
+
+        public void SetBrightness(Phone phone, int value, bool save, bool send = true)
+        {
+            value = Settings.Clamp(value, -100, 100);
+            Profiles.Get(phone.Id).Brightness = value;
+            if (send) Send(phone, 'E', value);
+            if (save) Profiles.Save();
+        }
+
+        public void SetWhiteBalance(Phone phone, int mode)
+        {
+            Profiles.Get(phone.Id).WhiteBalance = Settings.Clamp(mode, 0, 4);
+            Send(phone, 'W', mode);
+            Profiles.Save();
+        }
+
+        /// <summary>key: 'X' brightness lock, 'Y' colour lock, 'F' focus lock.</summary>
+        public void SetLock(Phone phone, char key, bool on)
+        {
+            var p = Profiles.Get(phone.Id);
+            if (key == 'X') p.LockExposure = on;
+            else if (key == 'Y') p.LockWhite = on;
+            else if (key == 'F') p.LockFocus = on;
+            else return;
+            Send(phone, key, on ? 1 : 0);
+            Profiles.Save();
+        }
+
+        public void ResetProfile(Phone phone)
+        {
+            Profiles.Get(phone.Id).Reset();
+            Profiles.Save();
+            SendProfile(phone);
+        }
+
+        /// <summary>0 dark church, 1 bright hall, 2 stage lights.</summary>
+        public void ApplyPreset(Phone phone, int preset)
+        {
+            var p = Profiles.Get(phone.Id);
+            p.Reset();
+            if (preset == 0) p.Brightness = 40;
+            else if (preset == 1) p.Brightness = -30;
+            else if (preset == 2) { p.Brightness = -20; p.LockExposure = true; p.LockWhite = true; }
+            Profiles.Save();
+            SendProfile(phone);
+        }
+
+        public void ToggleTorch(Phone phone) { Send(phone, 'J', 0); }
+
+        public void CommandPhone(Phone phone, char command)
+        {
+            var link = phone.Link;
+            if (link != null) link.Send(command);
+        }
+
+        /// <summary>Copies the picture that is on air, as 24-bit rows from the top, for the recorder.</summary>
+        public void CopyOutput(IntPtr destination)
+        {
+            lock (outputLock)
+            {
+                // The width is 640 or 1024, so a row is a multiple of 4 bytes and has no padding.
+                var bits = output.LockBits(new Rectangle(0, 0, Width, Height), ImageLockMode.ReadOnly, PixelFormat.Format24bppRgb);
+                try { Native.CopyMemory(destination, bits.Scan0, (UIntPtr)(uint)(Width * Height * 3)); }
+                finally { output.UnlockBits(bits); }
+            }
         }
 
         /// <summary>Draws exactly what EasyWorship receives.</summary>

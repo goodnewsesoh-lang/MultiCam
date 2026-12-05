@@ -15,14 +15,20 @@ namespace MultiCam
     /// Phone to laptop: "MCAM", version 1, id, name (each: 1 length byte + UTF-8), then messages:
     ///   'F' rotation(1 byte, quarter turns) length(4 bytes, big endian) JPEG
     ///   'H' still here
+    ///   'K' message id(4) status(1: 1 shown, 2 OK, 3 can't)         (version 2)
+    ///   'I' what the camera can do: flags(1) white balance modes(1) 0 0   (version 2)
     /// Laptop to phone, one byte each: 'A' frame received, 'L' on air, 'P' preview,
     ///   'S' flip camera, '+' zoom in, '-' zoom out, 'B' still here
+    /// and, for version 2 phones:
+    ///   'T' message id(4) length(2) UTF-8 text
+    ///   'C' setting key(1) value(2, signed): E brightness, W white balance, X/Y/F locks, J light
     /// </summary>
     class Connection
     {
         readonly TcpClient client;
         readonly object writeLock = new object();
         public NetworkStream Stream { get; private set; }
+        public volatile int Version = 1;
 
         public Connection(TcpClient client)
         {
@@ -37,6 +43,31 @@ namespace MultiCam
         {
             try { lock (writeLock) Stream.WriteByte((byte)command); }
             catch (Exception) { Close(); }
+        }
+
+        bool WriteAll(byte[] data)
+        {
+            try { lock (writeLock) Stream.Write(data, 0, data.Length); return true; }
+            catch (Exception) { Close(); return false; }
+        }
+
+        public bool SendMessage(int id, string text)
+        {
+            if (Version < 2) return false;
+            var bytes = Encoding.UTF8.GetBytes(text);
+            if (bytes.Length > 500) return false;
+            var data = new byte[7 + bytes.Length];
+            data[0] = (byte)'T';
+            data[1] = (byte)(id >> 24); data[2] = (byte)(id >> 16); data[3] = (byte)(id >> 8); data[4] = (byte)id;
+            data[5] = (byte)(bytes.Length >> 8); data[6] = (byte)bytes.Length;
+            Buffer.BlockCopy(bytes, 0, data, 7, bytes.Length);
+            return WriteAll(data);
+        }
+
+        public bool SendSetting(char key, int value)
+        {
+            if (Version < 2) return false;
+            return WriteAll(new[] { (byte)'C', (byte)key, (byte)(value >> 8), (byte)value });
         }
 
         public void Close()
@@ -101,7 +132,8 @@ namespace MultiCam
             {
                 var s = link.Stream;
                 var magic = Read(s, 5);
-                if (Encoding.ASCII.GetString(magic, 0, 4) != "MCAM" || magic[4] != 1) return;
+                if (Encoding.ASCII.GetString(magic, 0, 4) != "MCAM" || (magic[4] != 1 && magic[4] != 2)) return;
+                link.Version = magic[4];
                 string id = ReadText(s);
                 string name = ReadText(s);
                 if (id.Length == 0) return;
@@ -112,6 +144,20 @@ namespace MultiCam
                 {
                     int type = s.ReadByte();
                     if (type == 'H') continue;
+                    if (type == 'K')
+                    {
+                        var ack = Read(s, 5);
+                        studio.Messages.OnAck(phone, (ack[0] << 24) | (ack[1] << 16) | (ack[2] << 8) | ack[3], ack[4]);
+                        continue;
+                    }
+                    if (type == 'I')
+                    {
+                        var caps = Read(s, 4);
+                        phone.CapFlags = caps[0];
+                        phone.CapWhiteBalance = caps[1];
+                        phone.CapsKnown = true;
+                        continue;
+                    }
                     if (type != 'F') return;
                     var head = Read(s, 5);
                     int length = (head[1] << 24) | (head[2] << 16) | (head[3] << 8) | head[4];

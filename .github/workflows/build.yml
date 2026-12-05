@@ -17,16 +17,33 @@ jobs:
       - uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: '8.9'
+      - name: Unlock the permanent signing key
+        env:
+          SIGNING_PASSPHRASE: ${{ secrets.SIGNING_PASSPHRASE }}
+        run: |
+          if [ -n "$SIGNING_PASSPHRASE" ]; then
+            openssl enc -d -aes-256-cbc -pbkdf2 -pass env:SIGNING_PASSPHRASE \
+              -in android/signing/multicam.jks.enc -out "$RUNNER_TEMP/multicam.jks"
+            echo "KEYSTORE_FILE=$RUNNER_TEMP/multicam.jks" >> "$GITHUB_ENV"
+            echo "KEYSTORE_PASSWORD=$SIGNING_PASSPHRASE" >> "$GITHUB_ENV"
+            echo "KEY_PASSWORD=$SIGNING_PASSPHRASE" >> "$GITHUB_ENV"
+            echo "KEY_ALIAS=multicam" >> "$GITHUB_ENV"
+            echo "APK_NAME=MultiCam-Camera.apk" >> "$GITHUB_ENV"
+            echo "Permanent signing key unlocked."
+          else
+            echo "APK_NAME=MultiCam-Camera-TEMPORARY-KEY.apk" >> "$GITHUB_ENV"
+            echo "::warning::No SIGNING_PASSPHRASE secret found. Building with a temporary key. Phones need the old app uninstalled first."
+          fi
       - name: Build the APK
         working-directory: android
         env:
           VERSION_CODE: ${{ github.run_number }}
-        run: gradle assembleDebug --stacktrace
-      - run: cp android/app/build/outputs/apk/debug/app-debug.apk MultiCam-Camera.apk
+        run: gradle assembleRelease --stacktrace
+      - run: cp android/app/build/outputs/apk/release/app-release.apk "$APK_NAME"
       - uses: actions/upload-artifact@v7
         with:
           name: MultiCam-Phone-App
-          path: MultiCam-Camera.apk
+          path: MultiCam-Camera*.apk
 
   windows:
     name: Windows client
@@ -65,6 +82,18 @@ jobs:
           msbuild softcam\src\softcam\softcam.vcxproj /m /p:Configuration=Release /p:Platform=Win32 "/p:SolutionDir=$PWD\softcam\\"
           if ($LASTEXITCODE -ne 0) { exit 1 }
 
+      - name: Build the video recorder (32-bit) and check it
+        shell: cmd
+        run: |
+          for /f "usebackq delims=" %%i in (`"%ProgramFiles(x86)%\Microsoft Visual Studio\Installer\vswhere.exe" -latest -property installationPath`) do set "VS=%%i"
+          call "%VS%\VC\Auxiliary\Build\vcvarsall.bat" x86 || exit /b 1
+          mkdir out
+          cl /nologo /LD /O2 /MT /EHsc /D_WIN32_WINNT=0x0602 /DWINVER=0x0602 native\mcrec.cpp /Fe:out\mcrec.dll /link /SUBSYSTEM:WINDOWS,6.02 || exit /b 1
+          cl /nologo /O2 /MT /EHsc /D_WIN32_WINNT=0x0602 native\mcrec_test.cpp /Fe:mcrec_test.exe /link out\mcrec.lib /SUBSYSTEM:CONSOLE,6.02 || exit /b 1
+          copy out\mcrec.dll . >nul
+          mcrec_test.exe "%CD%\recorder-check.mp4" || exit /b 1
+          del out\mcrec.lib out\mcrec.exp
+
       - name: Build MultiCam.exe for Windows 8 (.NET Framework 4.5)
         shell: pwsh
         run: |
@@ -74,7 +103,6 @@ jobs:
           $net = "$PWD\refs\build\.NETFramework\v4.5"
           $vs = & "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe" -latest -property installationPath
           $csc = "$vs\MSBuild\Current\Bin\Roslyn\csc.exe"
-          New-Item -ItemType Directory out | Out-Null
           $references = 'mscorlib','System','System.Core','System.Drawing','System.Windows.Forms' | ForEach-Object { "/reference:$net\$_.dll" }
           & $csc /noconfig /nostdlib+ /nologo /optimize+ /platform:x86 /target:winexe /win32icon:windows\app.ico /out:out\MultiCam.exe $references windows\*.cs
           if ($LASTEXITCODE -ne 0) { exit 1 }
@@ -89,18 +117,20 @@ jobs:
 
       - name: Test with three imitation phones
         shell: pwsh
-        timeout-minutes: 5
+        timeout-minutes: 6
         run: |
           $ErrorActionPreference = 'Stop'
           javac -d fake android\app\src\main\java\com\multicam\camera\StreamClient.java ci\FakePhone.java
           if ($LASTEXITCODE -ne 0) { exit 1 }
           Copy-Item out test -Recurse
-          $app = Start-Process "$PWD\test\MultiCam.exe" -ArgumentList '--selftest', "$PWD\screens", "$PWD\selftest.log" -WorkingDirectory "$PWD\test" -PassThru
+          $app = Start-Process "$PWD\test\MultiCam.exe" -ArgumentList '--selftest', "$PWD\screens", "$PWD\selftest.log", "$PWD\fakephones.log" -WorkingDirectory "$PWD\test" -PassThru
           $null = $app.Handle
-          $phones = Start-Process java -ArgumentList '-cp', 'fake', 'FakePhone' -PassThru -NoNewWindow
-          if (-not $app.WaitForExit(150000)) { $app.Kill(); Write-Host 'Timed out' }
+          $phones = Start-Process java -ArgumentList '-cp', 'fake', 'FakePhone', "$PWD\fakephones.log" -PassThru -NoNewWindow
+          if (-not $app.WaitForExit(200000)) { $app.Kill(); Write-Host 'Timed out' }
           if (-not $phones.HasExited) { $phones.Kill() }
           Get-Content selftest.log
+          Write-Host '--- what the imitation phones received ---'
+          Get-Content fakephones.log -ErrorAction SilentlyContinue | Select-Object -First 40
           if ($app.ExitCode -ne 0) { exit 1 }
 
       - name: Test the installer

@@ -1,6 +1,7 @@
 package com.multicam.camera;
 
 import java.io.BufferedOutputStream;
+import java.io.DataInputStream;
 import java.io.DataOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
@@ -39,6 +40,10 @@ public class StreamClient {
         void onConnected(String laptop);
         void onLive(boolean live);
         void onCommand(char command);
+        /** The laptop sent a message for the cameraman. The client has already said "delivered". */
+        void onMessage(int id, String text);
+        /** The laptop changed a picture setting: E brightness, W white balance, X/Y/F locks, J light. */
+        void onSetting(char key, int value);
     }
 
     private final String id;
@@ -47,6 +52,9 @@ public class StreamClient {
     private final Source source;
     private final Listener listener;
     private final Object lock = new Object();
+    private final Object outLock = new Object();
+    private volatile DataOutputStream output;
+    private volatile byte[] caps;
     private volatile boolean running;
     private volatile boolean live;
     private volatile Socket socket;
@@ -78,6 +86,43 @@ public class StreamClient {
         if (thread != null) thread.interrupt();
     }
 
+    /** What this phone's camera can do: flags, white balance modes, 0, 0. */
+    public void setCaps(byte[] value) {
+        caps = value;
+        sendCaps();
+    }
+
+    private void sendCaps() {
+        byte[] c = caps;
+        DataOutputStream o = output;
+        if (c == null || o == null) return;
+        try {
+            synchronized (outLock) {
+                o.writeByte('I');
+                o.write(c, 0, 4);
+                o.flush();
+            }
+        } catch (IOException e) {
+            closeQuietly();
+        }
+    }
+
+    /** Tells the laptop what the cameraman did with a message: 2 OK, 3 can't. */
+    public void reply(int id, int status) {
+        DataOutputStream o = output;
+        if (o == null) return;
+        try {
+            synchronized (outLock) {
+                o.writeByte('K');
+                o.writeInt(id);
+                o.writeByte(status);
+                o.flush();
+            }
+        } catch (IOException e) {
+            closeQuietly();
+        }
+    }
+
     private void closeQuietly() {
         Socket s = socket;
         if (s != null) {
@@ -96,6 +141,7 @@ public class StreamClient {
             } catch (Exception ignored) {
                 // laptop not reachable or the link dropped: try again
             } finally {
+                output = null;
                 closeQuietly();
                 live = false;
             }
@@ -135,18 +181,20 @@ public class StreamClient {
         s.setSoTimeout(8000);
         DataOutputStream out = new DataOutputStream(new BufferedOutputStream(s.getOutputStream(), 65536));
         out.writeBytes("MCAM");
-        out.writeByte(1);
+        out.writeByte(2);
         writeText(out, id);
         writeText(out, name);
         out.flush();
 
         synchronized (lock) { unanswered = 0; }
+        output = out;
         final InputStream in = s.getInputStream();
         Thread reader = new Thread(new Runnable() {
             @Override public void run() { read(s, in); }
         }, "stream-read");
         reader.start();
         listener.onConnected(host);
+        sendCaps();
 
         long lastPicture = 0;
         long lastWrite = System.currentTimeMillis();
@@ -166,22 +214,27 @@ public class StreamClient {
             if (frame != null) {
                 lastPicture = now;
                 synchronized (lock) { unanswered++; }
-                out.writeByte('F');
-                out.writeByte(frame.quarterTurns);
-                out.writeInt(frame.length);
-                out.write(frame.jpeg, 0, frame.length);
-                out.flush();
+                synchronized (outLock) {
+                    out.writeByte('F');
+                    out.writeByte(frame.quarterTurns);
+                    out.writeInt(frame.length);
+                    out.write(frame.jpeg, 0, frame.length);
+                    out.flush();
+                }
                 lastWrite = now;
             } else if (now - lastWrite > 1000) {
-                out.writeByte('H');
-                out.flush();
+                synchronized (outLock) {
+                    out.writeByte('H');
+                    out.flush();
+                }
                 lastWrite = now;
             }
         }
     }
 
-    private void read(Socket s, InputStream in) {
+    private void read(Socket s, InputStream stream) {
         try {
+            DataInputStream in = new DataInputStream(stream);
             int b;
             while ((b = in.read()) >= 0) {
                 if (b == 'A') {
@@ -194,6 +247,18 @@ public class StreamClient {
                     listener.onLive(live);
                 } else if (b == 'S' || b == '+' || b == '-') {
                     listener.onCommand((char) b);
+                } else if (b == 'T') {
+                    int id = in.readInt();
+                    int length = in.readUnsignedShort();
+                    if (length > 1000) throw new IOException("message too long");
+                    byte[] text = new byte[length];
+                    in.readFully(text);
+                    reply(id, 1);
+                    listener.onMessage(id, new String(text, UTF8));
+                } else if (b == 'C') {
+                    int key = in.readUnsignedByte();
+                    int value = in.readShort();
+                    listener.onSetting((char) key, value);
                 }
             }
         } catch (IOException ignored) {

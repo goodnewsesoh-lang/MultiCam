@@ -17,8 +17,8 @@ namespace MultiCam
             Application.EnableVisualStyles();
             Application.SetCompatibleTextRenderingDefault(false);
 
-            if (args.Length >= 3 && args[0] == "--selftest")
-                return SelfTest.Run(args[1], args[2]);
+            if (args.Length >= 4 && args[0] == "--selftest")
+                return SelfTest.Run(args[1], args[2], args[3]);
 
             bool first;
             using (var mutex = new Mutex(true, "MultiCam.SingleInstance", out first))
@@ -41,10 +41,11 @@ namespace MultiCam
                         return 1;
                     }
                     using (server)
+                    using (var recorder = new Recorder(studio, settings))
                     {
                         if (studio.CameraError != null)
                             MessageBox.Show(studio.CameraError, "MultiCam", MessageBoxButtons.OK, MessageBoxIcon.Warning);
-                        Application.Run(new MainForm(studio, settings));
+                        Application.Run(new MainForm(studio, settings, recorder));
                     }
                 }
             }

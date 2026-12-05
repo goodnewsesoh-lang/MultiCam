@@ -17,6 +17,8 @@ copy /y MultiCam.exe "%DEST%\" >nul
 if errorlevel 1 goto failed
 copy /y softcam.dll "%DEST%\" >nul
 if errorlevel 1 goto failed
+copy /y mcrec.dll "%DEST%\" >nul
+if errorlevel 1 goto failed
 copy /y Softcam-LICENSE.txt "%DEST%\" >nul
 "%REG%" /s "%DEST%\softcam.dll"
 if errorlevel 1 goto failed

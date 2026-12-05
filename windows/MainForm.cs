@@ -1,8 +1,10 @@
 using System;
 using System.Collections.Generic;
+using System.Diagnostics;
 using System.Drawing;
 using System.Drawing.Drawing2D;
 using System.Drawing.Text;
+using System.IO;
 using System.Runtime.InteropServices;
 using System.Windows.Forms;
 
@@ -21,23 +23,25 @@ namespace MultiCam
 
         readonly Studio studio;
         readonly Settings settings;
+        readonly Recorder recorder;
         readonly Canvas canvas;
         readonly Timer refresh = new Timer();
 
-        public MainForm(Studio studio, Settings settings)
+        public MainForm(Studio studio, Settings settings, Recorder recorder)
         {
             this.studio = studio;
             this.settings = settings;
+            this.recorder = recorder;
             Text = "MultiCam";
             BackColor = Theme.Background;
             ClientSize = new Size(1180, 720);
-            MinimumSize = new Size(960, 600);
+            MinimumSize = new Size(1000, 600);
             StartPosition = FormStartPosition.CenterScreen;
             KeyPreview = true;
             TopMost = settings.OnTop;
             try { Icon = Icon.ExtractAssociatedIcon(Application.ExecutablePath); } catch (Exception) { }
 
-            canvas = new Canvas(studio, settings) { Dock = DockStyle.Fill };
+            canvas = new Canvas(studio, settings, recorder) { Dock = DockStyle.Fill };
             Controls.Add(canvas);
 
             refresh.Interval = 80;
@@ -79,6 +83,8 @@ namespace MultiCam
 
         protected override bool ProcessCmdKey(ref Message msg, Keys keyData)
         {
+            // While a message is being typed, the keys belong to the text box.
+            if (canvas.TypingInBox) return base.ProcessCmdKey(ref msg, keyData);
             if (keyData >= Keys.D0 && keyData <= Keys.D9) { Number(keyData - Keys.D0); return true; }
             if (keyData >= Keys.NumPad0 && keyData <= Keys.NumPad9) { Number(keyData - Keys.NumPad0); return true; }
             if (keyData == Keys.B) { Number(0); return true; }
@@ -88,12 +94,23 @@ namespace MultiCam
 
         protected override void OnFormClosing(FormClosingEventArgs e)
         {
-            if (e.CloseReason == CloseReason.UserClosing && studio.ReceiverConnected &&
-                MessageBox.Show(this, "EasyWorship is using the camera. Close MultiCam anyway?", "MultiCam",
-                                MessageBoxButtons.YesNo, MessageBoxIcon.Question) != DialogResult.Yes)
-                e.Cancel = true;
-            else
+            if (e.CloseReason == CloseReason.UserClosing)
+            {
+                if (recorder.Running &&
+                    MessageBox.Show(this, "Recording is running. Stop recording and close MultiCam?", "MultiCam",
+                                    MessageBoxButtons.YesNo, MessageBoxIcon.Question) != DialogResult.Yes)
+                    e.Cancel = true;
+                else if (studio.ReceiverConnected &&
+                    MessageBox.Show(this, "EasyWorship is using the camera. Close MultiCam anyway?", "MultiCam",
+                                    MessageBoxButtons.YesNo, MessageBoxIcon.Question) != DialogResult.Yes)
+                    e.Cancel = true;
+            }
+            if (!e.Cancel)
+            {
                 refresh.Stop();
+                Cursor = Cursors.WaitCursor;
+                recorder.StopAndWait(20000);    // finishes the video file so that it can be played
+            }
             base.OnFormClosing(e);
         }
     }
@@ -103,6 +120,7 @@ namespace MultiCam
         public static readonly Color Background = Color.FromArgb(14, 16, 22);
         public static readonly Color Panel = Color.FromArgb(24, 28, 38);
         public static readonly Color PanelHover = Color.FromArgb(36, 42, 56);
+        public static readonly Color Chip = Color.FromArgb(40, 46, 62);
         public static readonly Color Line = Color.FromArgb(48, 55, 72);
         public static readonly Color Text = Color.FromArgb(236, 239, 245);
         public static readonly Color Muted = Color.FromArgb(139, 149, 170);
@@ -112,37 +130,104 @@ namespace MultiCam
         public static readonly Color Accent = Color.FromArgb(76, 125, 255);
     }
 
-    /// <summary>The whole screen is drawn here: header, program monitor, multiview and buttons.</summary>
+    /// <summary>The whole screen is drawn here: header, program monitor, multiview, side panel and buttons.</summary>
     public class Canvas : Control
     {
+        enum Tab { Messages, Picture, Record }
+
         class Hit
         {
             public Rectangle Area;
             public Action Click;
             public Phone Phone;
+            public Action<int> Drag;
+            public Action DragEnd;
+            public Action<Point> Right;
+        }
+
+        /// <summary>Lays out small buttons left to right and starts a new row when one does not fit.</summary>
+        class Flow
+        {
+            public int X, Y, Left, Right;
+            public const int RowHeight = 30, Gap = 8;
+
+            public Flow(int left, int top, int width)
+            {
+                Left = X = left;
+                Y = top;
+                Right = left + width;
+            }
+
+            public Rectangle Next(int width)
+            {
+                if (X > Left && X + width > Right) { X = Left; Y += RowHeight + Gap; }
+                var r = new Rectangle(X, Y, Math.Min(width, Right - Left), RowHeight);
+                X += width + Gap;
+                return r;
+            }
+
+            public int Bottom { get { return Y + RowHeight; } }
         }
 
         readonly Studio studio;
         readonly Settings settings;
+        readonly Recorder recorder;
         readonly List<Hit> hits = new List<Hit>();
+        readonly TextBox input;
+        readonly Stopwatch dragClock = Stopwatch.StartNew();
+        Hit dragging;
         Point mouse = new Point(-1, -1);
+        Tab tab = Tab.Messages;
+        int sendSlot;       // 0 means all cameras
+        int pictureSlot;    // 0 means the camera that is on air
         List<PhoneServer.LocalAddress> addresses = new List<PhoneServer.LocalAddress>();
         DateTime addressesRead = DateTime.MinValue;
+
+        Rectangle programRect, camsRect, panelRect, barRect;
 
         readonly Font title = new Font("Segoe UI", 17f, FontStyle.Bold);
         readonly Font big = new Font("Segoe UI", 13f, FontStyle.Bold);
         readonly Font normal = new Font("Segoe UI", 10f);
         readonly Font bold = new Font("Segoe UI", 10f, FontStyle.Bold);
         readonly Font small = new Font("Segoe UI", 8.5f);
+        readonly Font smallBold = new Font("Segoe UI", 8.5f, FontStyle.Bold);
         readonly Font number = new Font("Segoe UI", 15f, FontStyle.Bold);
 
-        public Canvas(Studio studio, Settings settings)
+        public Canvas(Studio studio, Settings settings, Recorder recorder)
         {
             this.studio = studio;
             this.settings = settings;
+            this.recorder = recorder;
             SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer |
-                     ControlStyles.UserPaint | ControlStyles.ResizeRedraw, true);
+                     ControlStyles.UserPaint | ControlStyles.ResizeRedraw | ControlStyles.Selectable, true);
+
+            input = new TextBox
+            {
+                BorderStyle = BorderStyle.None,
+                BackColor = Color.FromArgb(10, 12, 18),
+                ForeColor = Theme.Text,
+                Font = new Font("Segoe UI", 11f),
+                MaxLength = MessageCenter.MaxLength,
+                Visible = false
+            };
+            input.KeyDown += delegate (object sender, KeyEventArgs e)
+            {
+                if (e.KeyCode == Keys.Enter)
+                {
+                    e.SuppressKeyPress = true;
+                    SendTyped();
+                }
+                else if (e.KeyCode == Keys.Escape)
+                {
+                    e.SuppressKeyPress = true;
+                    input.Clear();
+                    Focus();
+                }
+            };
+            Controls.Add(input);
         }
+
+        public bool TypingInBox { get { return input.Visible && input.Focused; } }
 
         public void ToggleFade()
         {
@@ -152,9 +237,12 @@ namespace MultiCam
             Invalidate();
         }
 
+        // ---------------------------------------------------------------- mouse
+
         protected override void OnMouseMove(MouseEventArgs e)
         {
             mouse = e.Location;
+            if (dragging != null && dragging.Drag != null) dragging.Drag(e.X);
             Cursor = hits.Exists(h => h.Area.Contains(mouse)) ? Cursors.Hand : Cursors.Default;
             Invalidate();
         }
@@ -167,25 +255,115 @@ namespace MultiCam
 
         protected override void OnMouseDown(MouseEventArgs e)
         {
+            Focus();    // so that the number keys switch cameras again after typing
             var hit = hits.FindLast(h => h.Area.Contains(e.Location));
             if (hit == null) return;
-            if (e.Button == MouseButtons.Left && hit.Click != null) hit.Click();
-            if (e.Button == MouseButtons.Right && hit.Phone != null) Menu(hit.Phone, e.Location);
+            if (e.Button == MouseButtons.Left)
+            {
+                if (hit.Drag != null) { dragging = hit; hit.Drag(e.X); }
+                else if (hit.Click != null) hit.Click();
+            }
+            if (e.Button == MouseButtons.Right)
+            {
+                if (hit.Right != null) hit.Right(e.Location);
+                else if (hit.Phone != null) PhoneMenu(hit.Phone, e.Location);
+            }
             Invalidate();
         }
 
-        void Menu(Phone phone, Point at)
+        protected override void OnMouseUp(MouseEventArgs e)
+        {
+            if (dragging != null)
+            {
+                var done = dragging;
+                dragging = null;
+                if (done.DragEnd != null) done.DragEnd();
+                Invalidate();
+            }
+            base.OnMouseUp(e);
+        }
+
+        void PhoneMenu(Phone phone, Point at)
         {
             var menu = new ContextMenuStrip();
             menu.Items.Add("Put on air", null, delegate { studio.Select(phone); });
+            menu.Items.Add("Send a message", null, delegate { sendSlot = phone.Slot; SetTab(Tab.Messages); FocusInput(); });
+            menu.Items.Add("Adjust picture", null, delegate { pictureSlot = phone.Slot; SetTab(Tab.Picture); });
             var remove = menu.Items.Add("Remove from list", null, delegate { studio.Remove(phone); });
             remove.Enabled = !phone.Online;
             menu.Show(this, at);
         }
 
+        void FocusInput()
+        {
+            Invalidate();
+            Update();      // draws the panel, which also shows the text box
+            if (input.Visible) input.Focus();
+        }
+
+        void SetTab(Tab next)
+        {
+            tab = next;
+            if (next != Tab.Messages)
+            {
+                input.Visible = false;
+                Focus();
+            }
+            Invalidate();
+        }
+
+        // ---------------------------------------------------------------- actions
+
+        void SendTyped()
+        {
+            SendNow(input.Text);
+            input.Clear();
+        }
+
+        void SendNow(string text)
+        {
+            Phone target = sendSlot == 0 ? null : studio.BySlot(sendSlot);
+            if (sendSlot != 0 && target == null) return;
+            studio.Messages.Send(target, text);
+            Invalidate();
+        }
+
+        void ToggleRecording()
+        {
+            if (recorder.Running) recorder.Stop();
+            else recorder.Start();
+            Invalidate();
+        }
+
+        void ChangeSize()
+        {
+            bool larger = settings.Width == 640;
+            var next = larger ? "1024 x 768" : "640 x 480";
+            if (MessageBox.Show(FindForm(), "Change the output to " + next + "?\n\nIt applies after you close and open MultiCam, then EasyWorship. " +
+                                (larger ? "The larger size uses more of the laptop's power and makes bigger recordings." : ""),
+                                "MultiCam", MessageBoxButtons.YesNo) != DialogResult.Yes) return;
+            settings.Width = larger ? 1024 : 640;
+            settings.Height = larger ? 768 : 480;
+            settings.Save();
+        }
+
+        // ---------------------------------------------------------------- drawing
+
         protected override void OnPaint(PaintEventArgs e)
         {
             Render(e.Graphics, ClientSize);
+        }
+
+        void ComputeLayout(Size size)
+        {
+            const int top = 72, bottom = 84, pad = 16, gap = 12;
+            int bodyHeight = size.Height - top - bottom;
+            int programWidth = (int)(size.Width * 0.37) - pad;
+            int camsWidth = (int)(size.Width * 0.25);
+            programRect = new Rectangle(pad, top, programWidth, bodyHeight);
+            camsRect = new Rectangle(programRect.Right + gap, top, camsWidth, bodyHeight);
+            panelRect = new Rectangle(camsRect.Right + gap, top, size.Width - camsRect.Right - gap - pad, bodyHeight);
+            barRect = new Rectangle(pad, size.Height - bottom + 16, size.Width - pad * 2, bottom - 32);
         }
 
         public void Render(Graphics g, Size size)
@@ -197,15 +375,13 @@ namespace MultiCam
             g.InterpolationMode = InterpolationMode.Low;
             g.PixelOffsetMode = PixelOffsetMode.Half;
 
+            ComputeLayout(size);
             var phones = studio.Phones();
             DrawHeader(g, size, phones);
-
-            const int top = 72, bottom = 84, pad = 16;
-            int bodyHeight = size.Height - top - bottom;
-            int programWidth = (int)(size.Width * 0.58);
-            DrawProgram(g, new Rectangle(pad, top, programWidth - pad, bodyHeight));
-            DrawCameras(g, new Rectangle(programWidth + pad, top, size.Width - programWidth - pad * 2, bodyHeight), phones);
-            DrawButtons(g, new Rectangle(pad, size.Height - bottom + 16, size.Width - pad * 2, bottom - 32));
+            DrawProgram(g, programRect);
+            DrawCameras(g, camsRect, phones);
+            DrawPanel(g, panelRect, phones);
+            DrawButtons(g, barRect);
         }
 
         void DrawHeader(Graphics g, Size size, List<Phone> phones)
@@ -228,9 +404,9 @@ namespace MultiCam
             string camera = !studio.CameraRunning ? "Camera output is off"
                           : studio.ReceiverConnected ? "EasyWorship connected" : "Waiting for EasyWorship";
             Color color = !studio.CameraRunning ? Theme.Live : studio.ReceiverConnected ? Theme.Good : Theme.Warn;
-            Chip(g, new Rectangle(size.Width - 226, 18, 210, 34), camera, color);
+            DrawPill(g, new Rectangle(size.Width - 226, 18, 210, 34), camera, color);
             int online = phones.FindAll(p => p.Online).Count;
-            Chip(g, new Rectangle(size.Width - 362, 18, 124, 34), online + (online == 1 ? " camera" : " cameras"),
+            DrawPill(g, new Rectangle(size.Width - 362, 18, 124, 34), online + (online == 1 ? " camera" : " cameras"),
                  online > 0 ? Theme.Good : Theme.Muted);
         }
 
@@ -261,7 +437,7 @@ namespace MultiCam
             if (phones.Count == 0)
             {
                 Fill(g, area, 10, Theme.Panel);
-                var inner = Rectangle.Inflate(area, -24, -24);
+                var inner = Rectangle.Inflate(area, -20, -20);
                 DrawText(g, "Add your first camera", big, Theme.Text, new Rectangle(inner.X, inner.Y, inner.Width, 30), StringAlignment.Near);
                 string[] steps = {
                     "1.  Connect this laptop and the phones to the same Wi-Fi or hotspot.",
@@ -271,15 +447,14 @@ namespace MultiCam
                 int y = inner.Y + 46;
                 foreach (var step in steps)
                 {
-                    var box = new Rectangle(inner.X, y, inner.Width, 48);
-                    using (var brush = new SolidBrush(Theme.Muted)) g.DrawString(step, normal, brush, box);
-                    y += 54;
+                    Paragraph(g, step, normal, Theme.Muted, new Rectangle(inner.X, y, inner.Width, 64));
+                    y += 70;
                 }
                 return;
             }
 
-            int columns = phones.Count <= 2 ? 1 : phones.Count <= 8 ? 2 : 3;
-            int rows = Math.Max((phones.Count + columns - 1) / columns, columns == 1 ? 2 : 3);
+            int columns = phones.Count <= 3 ? 1 : phones.Count <= 8 ? 2 : 3;
+            int rows = Math.Max((phones.Count + columns - 1) / columns, columns == 1 ? 3 : 4);
             int gap = 10;
             int w = (area.Width - gap * (columns - 1)) / columns;
             int h = (area.Height - gap * (rows - 1)) / rows;
@@ -319,42 +494,407 @@ namespace MultiCam
             }
         }
 
+        // ---------------------------------------------------------------- side panel
+
+        void DrawPanel(Graphics g, Rectangle area, List<Phone> phones)
+        {
+            Fill(g, area, 10, Theme.Panel);
+
+            // tabs
+            string[] names = { "Messages", "Picture", "Record" };
+            int tabWidth = area.Width / 3;
+            for (int i = 0; i < 3; i++)
+            {
+                var box = new Rectangle(area.X + i * tabWidth, area.Y, tabWidth, 40);
+                bool active = (int)tab == i;
+                DrawText(g, names[i], bold, active ? Theme.Text : Theme.Muted, box, StringAlignment.Center);
+                if (active) using (var brush = new SolidBrush(Theme.Accent)) g.FillRectangle(brush, box.X + 14, box.Bottom - 3, box.Width - 28, 3);
+                if (i == 2 && recorder.Running) Dot(g, box.X + 14, box.Y + 15, Theme.Live);
+                var next = (Tab)i;
+                hits.Add(new Hit { Area = box, Click = () => SetTab(next) });
+            }
+            using (var pen = new Pen(Theme.Line)) g.DrawLine(pen, area.X + 10, area.Y + 40, area.Right - 10, area.Y + 40);
+
+            var body = new Rectangle(area.X + 14, area.Y + 54, area.Width - 28, area.Height - 66);
+            bool messages = tab == Tab.Messages;
+            if (messages) DrawMessages(g, body, phones);
+            else if (input.Visible) input.Visible = false;
+            if (tab == Tab.Picture) DrawPicture(g, body, phones);
+            if (tab == Tab.Record) DrawRecord(g, body);
+        }
+
+        void DrawMessages(Graphics g, Rectangle body, List<Phone> phones)
+        {
+            int y = body.Y;
+            DrawText(g, "SEND TO", smallBold, Theme.Muted, new Rectangle(body.X, y, body.Width, 18), StringAlignment.Near);
+            y += 22;
+
+            if (sendSlot != 0 && !phones.Exists(p => p.Slot == sendSlot)) sendSlot = 0;
+            var flow = new Flow(body.X, y, body.Width);
+            Chip(g, flow, "All cameras", sendSlot == 0, true, () => sendSlot = 0, null);
+            foreach (var phone in phones)
+            {
+                int slot = phone.Slot;
+                Chip(g, flow, slot + "  " + Shorten(phone.Name, 14), sendSlot == slot, phone.Online, () => sendSlot = slot, null);
+            }
+            y = flow.Bottom + 14;
+
+            var box = new Rectangle(body.X, y, body.Width - 88, 40);
+            Fill(g, box, 8, Color.FromArgb(10, 12, 18));
+            var textBounds = new Rectangle(box.X + 12, box.Y + 9, box.Width - 24, 24);
+            if (input.Bounds != textBounds) input.Bounds = textBounds;
+            if (!input.Visible) input.Visible = true;
+            var sendBox = new Rectangle(box.Right + 8, y, 80, 40);
+            Fill(g, sendBox, 8, Theme.Accent);
+            DrawText(g, "Send", bold, Color.White, sendBox, StringAlignment.Center);
+            hits.Add(new Hit { Area = sendBox, Click = SendTyped });
+            y += 54;
+
+            DrawText(g, "QUICK MESSAGES   (right-click one to edit)", smallBold, Theme.Muted, new Rectangle(body.X, y, body.Width, 18), StringAlignment.Near);
+            y += 22;
+            flow = new Flow(body.X, y, body.Width);
+            foreach (var quick in studio.Messages.Quick.ToArray())
+            {
+                string text = quick;
+                Chip(g, flow, text, false, true, () => SendNow(text), pt => QuickMenu(text, pt));
+            }
+            bool canSave = input.Text.Trim().Length > 0;
+            Chip(g, flow, "+ Save typed text", false, canSave, SaveQuick, null);
+            y = flow.Bottom + 16;
+
+            DrawText(g, "SENT", smallBold, Theme.Muted, new Rectangle(body.X, y, body.Width, 18), StringAlignment.Near);
+            y += 22;
+            foreach (var message in studio.Messages.Recent(20))
+            {
+                if (y + 46 > body.Bottom) break;
+                DrawText(g, message.Time.ToString("HH:mm") + "   To " + message.Target + ":   " + message.Text, normal, Theme.Text,
+                         new Rectangle(body.X, y, body.Width, 20), StringAlignment.Near);
+                int x = body.X + 40;
+                if (message.To.Length == 0)
+                    DrawText(g, "No camera is connected", small, Theme.Live, new Rectangle(x, y + 20, body.Width - 40, 18), StringAlignment.Near);
+                foreach (var d in message.To)
+                {
+                    string status = d.Status;
+                    if (status == "Sending" && (DateTime.Now - message.Time).TotalSeconds > 8) status = "No reply";
+                    Color color = status == "Seen" ? Theme.Good
+                                : status == "Delivered" ? Theme.Accent
+                                : status == "Can't do it" ? Theme.Warn
+                                : status == "Sending" ? Theme.Muted : Theme.Live;
+                    string label = d.Slot + " " + Shorten(d.Name, 10) + ": " + status;
+                    int width = (int)Math.Ceiling(g.MeasureString(label, small).Width) + 6;
+                    if (x + width > body.Right) break;
+                    DrawText(g, label, small, color, new Rectangle(x, y + 20, width, 18), StringAlignment.Near);
+                    x += width + 10;
+                }
+                y += 46;
+            }
+        }
+
+        void QuickMenu(string text, Point at)
+        {
+            var menu = new ContextMenuStrip();
+            menu.Items.Add("Edit (move to the box)", null, delegate
+            {
+                studio.Messages.Quick.Remove(text);
+                studio.Messages.SaveQuick();
+                input.Text = text;
+                FocusInput();
+                input.SelectionStart = input.Text.Length;
+            });
+            menu.Items.Add("Remove", null, delegate
+            {
+                studio.Messages.Quick.Remove(text);
+                studio.Messages.SaveQuick();
+            });
+            menu.Show(this, at);
+        }
+
+        void SaveQuick()
+        {
+            string text = input.Text.Trim();
+            if (text.Length == 0 || studio.Messages.Quick.Contains(text)) return;
+            studio.Messages.Quick.Add(text);
+            studio.Messages.SaveQuick();
+        }
+
+        void DrawPicture(Graphics g, Rectangle body, List<Phone> phones)
+        {
+            if (phones.Count == 0)
+            {
+                Paragraph(g, "Connect a camera first. Then you can adjust its brightness and colour from here.", normal, Theme.Muted, body);
+                return;
+            }
+
+            Phone target = pictureSlot != 0 ? phones.Find(p => p.Slot == pictureSlot) : null;
+            if (target == null)
+            {
+                target = studio.Program;
+                if (target == null || !phones.Contains(target)) target = phones[0];
+            }
+
+            int y = body.Y;
+            DrawText(g, "ADJUST CAMERA", smallBold, Theme.Muted, new Rectangle(body.X, y, body.Width, 18), StringAlignment.Near);
+            y += 22;
+            var flow = new Flow(body.X, y, body.Width);
+            foreach (var phone in phones)
+            {
+                int slot = phone.Slot;
+                string label = (phone == studio.Program ? "● " : "") + slot + "  " + Shorten(phone.Name, 14);
+                Chip(g, flow, label, phone == target, true, () => pictureSlot = slot, null);
+            }
+            y = flow.Bottom + 16;
+
+            var link = target.Link;
+            bool oldApp = link != null && link.Version < 2;
+            if (oldApp)
+            {
+                Paragraph(g, "This phone has the old app. Install the new MultiCam Camera app on it to use these controls.", normal, Theme.Warn,
+                          new Rectangle(body.X, y, body.Width, 60));
+                return;
+            }
+
+            var profile = studio.Profiles.Get(target.Id);
+            bool canBrightness = target.Can(Phone.CapBrightness);
+
+            DrawText(g, "BRIGHTNESS", smallBold, Theme.Muted, new Rectangle(body.X, y, 200, 18), StringAlignment.Near);
+            DrawText(g, canBrightness ? (profile.Brightness > 0 ? "+" : "") + profile.Brightness : "not supported by this phone", smallBold,
+                     canBrightness ? Theme.Text : Theme.Warn, new Rectangle(body.Right - 220, y, 220, 18), StringAlignment.Far);
+            y += 22;
+            var track = new Rectangle(body.X + 12, y + 8, body.Width - 24, 6);
+            Fill(g, track, 3, Theme.Chip);
+            int center = track.X + track.Width / 2;
+            int thumbX = track.X + (profile.Brightness + 100) * track.Width / 200;
+            if (canBrightness)
+            {
+                using (var brush = new SolidBrush(Theme.Accent))
+                    g.FillRectangle(brush, Math.Min(center, thumbX), track.Y, Math.Abs(thumbX - center), track.Height);
+                using (var pen = new Pen(Theme.Muted)) g.DrawLine(pen, center, track.Y - 4, center, track.Bottom + 4);
+                using (var brush = new SolidBrush(Color.White)) g.FillEllipse(brush, thumbX - 11, track.Y + 3 - 11, 22, 22);
+                var slider = Rectangle.Inflate(track, 14, 14);
+                var chosen = target;
+                hits.Add(new Hit
+                {
+                    Area = slider,
+                    Drag = x =>
+                    {
+                        int value = (int)Math.Round((x - track.X) * 200.0 / track.Width) - 100;
+                        value = (int)Math.Round(value / 5.0) * 5;
+                        if (Math.Abs(value) <= 4) value = 0;
+                        value = Settings.Clamp(value, -100, 100);
+                        bool send = dragClock.ElapsedMilliseconds > 70;
+                        if (send) dragClock.Restart();
+                        studio.SetBrightness(chosen, value, false, send);
+                    },
+                    DragEnd = () => studio.SetBrightness(chosen, studio.Profiles.Get(chosen.Id).Brightness, true)
+                });
+            }
+            y += 38;
+
+            DrawText(g, "COLOUR (WHITE BALANCE)", smallBold, Theme.Muted, new Rectangle(body.X, y, body.Width, 18), StringAlignment.Near);
+            y += 22;
+            flow = new Flow(body.X, y, body.Width);
+            for (int i = 0; i < CameraProfile.WhiteBalanceNames.Length; i++)
+            {
+                int mode = i;
+                var chosen = target;
+                Chip(g, flow, CameraProfile.WhiteBalanceNames[i], profile.WhiteBalance == i, target.CanWhiteBalance(i),
+                     () => studio.SetWhiteBalance(chosen, mode), null);
+            }
+            y = flow.Bottom + 16;
+
+            DrawText(g, "LOCKS (stop the picture from changing by itself)", smallBold, Theme.Muted, new Rectangle(body.X, y, body.Width, 18), StringAlignment.Near);
+            y += 22;
+            flow = new Flow(body.X, y, body.Width);
+            var phoneForLocks = target;
+            Chip(g, flow, "Brightness", profile.LockExposure, target.Can(Phone.CapExposureLock),
+                 () => studio.SetLock(phoneForLocks, 'X', !studio.Profiles.Get(phoneForLocks.Id).LockExposure), null);
+            Chip(g, flow, "Colour", profile.LockWhite, target.Can(Phone.CapWhiteLock),
+                 () => studio.SetLock(phoneForLocks, 'Y', !studio.Profiles.Get(phoneForLocks.Id).LockWhite), null);
+            Chip(g, flow, "Focus", profile.LockFocus, target.Can(Phone.CapFocusLock),
+                 () => studio.SetLock(phoneForLocks, 'F', !studio.Profiles.Get(phoneForLocks.Id).LockFocus), null);
+            y = flow.Bottom + 16;
+
+            DrawText(g, "PRESETS", smallBold, Theme.Muted, new Rectangle(body.X, y, body.Width, 18), StringAlignment.Near);
+            y += 22;
+            flow = new Flow(body.X, y, body.Width);
+            string[] presets = { "Dark church", "Bright hall", "Stage lights" };
+            for (int i = 0; i < presets.Length; i++)
+            {
+                int preset = i;
+                var chosen = target;
+                Chip(g, flow, presets[i], false, true, () => studio.ApplyPreset(chosen, preset), null);
+            }
+            var resetPhone = target;
+            Chip(g, flow, "Reset all", false, true, () => studio.ResetProfile(resetPhone), null);
+            y = flow.Bottom + 16;
+
+            DrawText(g, "THIS CAMERA", smallBold, Theme.Muted, new Rectangle(body.X, y, body.Width, 18), StringAlignment.Near);
+            y += 22;
+            flow = new Flow(body.X, y, body.Width);
+            var commandPhone = target;
+            Chip(g, flow, "Light", false, target.Can(Phone.CapTorch), () => studio.ToggleTorch(commandPhone), null);
+            Chip(g, flow, "Flip", false, true, () => studio.CommandPhone(commandPhone, 'S'), null);
+            Chip(g, flow, "Zoom -", false, target.Can(Phone.CapZoom), () => studio.CommandPhone(commandPhone, '-'), null);
+            Chip(g, flow, "Zoom +", false, target.Can(Phone.CapZoom), () => studio.CommandPhone(commandPhone, '+'), null);
+            y = flow.Bottom + 14;
+
+            if (y + 40 < body.Bottom)
+                Paragraph(g, target.Online
+                    ? "Settings are saved for each phone. Greyed buttons are not supported by that phone."
+                    : "This camera is offline. Changes are saved and applied when it connects.",
+                    small, Theme.Muted, new Rectangle(body.X, y, body.Width, 40));
+        }
+
+        void DrawRecord(Graphics g, Rectangle body)
+        {
+            int y = body.Y;
+            string problem = recorder.Unavailable;
+            if (problem != null)
+            {
+                Paragraph(g, problem, normal, Theme.Live, new Rectangle(body.X, y, body.Width, 80));
+                return;
+            }
+
+            bool running = recorder.Running;
+            var button = new Rectangle(body.X, y, body.Width, 52);
+            Fill(g, button, 10, running ? Theme.Live : Theme.Accent);
+            DrawText(g, recorder.Stopping ? "Finishing the video file..." : running ? "■  Stop recording" : "●  Start recording", big, Color.White,
+                     button, StringAlignment.Center);
+            if (!recorder.Stopping) hits.Add(new Hit { Area = button, Click = ToggleRecording });
+            y += 62;
+
+            if (running)
+            {
+                var elapsed = recorder.Elapsed;
+                DrawText(g, "Recording   " + Clock(elapsed), big, Theme.Text, new Rectangle(body.X, y, body.Width, 26), StringAlignment.Near);
+                y += 28;
+                string current = recorder.CurrentFile;
+                if (current != null)
+                    DrawText(g, Path.GetFileName(current) + "   (" + FileSize(current) + ")", small, Theme.Muted,
+                             new Rectangle(body.X, y, body.Width, 18), StringAlignment.Near);
+                y += 26;
+            }
+            else if (recorder.Error != null)
+            {
+                Paragraph(g, recorder.Error, normal, Theme.Live, new Rectangle(body.X, y, body.Width, 48));
+                y += 54;
+            }
+
+            DrawText(g, "QUALITY", smallBold, Theme.Muted, new Rectangle(body.X, y, body.Width, 18), StringAlignment.Near);
+            y += 22;
+            var flow = new Flow(body.X, y, body.Width);
+            for (int i = 0; i < Recorder.QualityNames.Length; i++)
+            {
+                int quality = i;
+                int mb = (int)(Math.Round(recorder.MegabytesPerHour(i) / 10.0) * 10);
+                Chip(g, flow, Recorder.QualityNames[i] + "   about " + mb + " MB per hour", settings.RecordQuality == i, !running,
+                     () => { settings.RecordQuality = quality; settings.Save(); }, null);
+            }
+            y = flow.Bottom + 16;
+
+            DrawText(g, "START A NEW FILE EVERY", smallBold, Theme.Muted, new Rectangle(body.X, y, body.Width, 18), StringAlignment.Near);
+            y += 22;
+            flow = new Flow(body.X, y, body.Width);
+            foreach (int minutes in new[] { 5, 10, 20 })
+            {
+                int m = minutes;
+                Chip(g, flow, m + " minutes", settings.PartMinutes == m, !running, () => { settings.PartMinutes = m; settings.Save(); }, null);
+            }
+            y = flow.Bottom + 6;
+            DrawText(g, "If the power goes off, only the file being recorded is lost.", small, Theme.Muted,
+                     new Rectangle(body.X, y, body.Width, 18), StringAlignment.Near);
+            y += 30;
+
+            long free = recorder.FreeSpace();
+            string space = "Free space: unknown";
+            Color spaceColor = Theme.Text;
+            if (free >= 0)
+            {
+                double hours = free / (recorder.Bitrate(settings.RecordQuality) / 8.0) / 3600.0;
+                space = "Free space: " + (free / 1073741824.0).ToString("0.0") + " GB   (about " + (hours >= 10 ? ((int)hours).ToString() : hours.ToString("0.0")) + " hours)";
+                if (free < 1073741824L) spaceColor = Theme.Live;
+                else if (free < 2147483648L) spaceColor = Theme.Warn;
+            }
+            DrawText(g, space, normal, spaceColor, new Rectangle(body.X, y, body.Width, 22), StringAlignment.Near);
+            y += 30;
+
+            var folder = new Rectangle(body.X, y, 150, 34);
+            Fill(g, folder, 8, Theme.Chip);
+            DrawText(g, "Open recordings folder", bold, Theme.Text, folder, StringAlignment.Center);
+            hits.Add(new Hit { Area = folder, Click = OpenFolder });
+            y += 46;
+
+            var files = recorder.Files();
+            if (files.Count > 0)
+            {
+                DrawText(g, "THIS SESSION", smallBold, Theme.Muted, new Rectangle(body.X, y, body.Width, 18), StringAlignment.Near);
+                y += 22;
+                for (int i = files.Count - 1; i >= 0 && y + 20 <= body.Bottom - 44; i--)
+                {
+                    bool open = files[i] == recorder.CurrentFile;
+                    DrawText(g, Path.GetFileName(files[i]), small, Theme.Text, new Rectangle(body.X, y, body.Width - 130, 18), StringAlignment.Near);
+                    DrawText(g, open ? "recording..." : FileSize(files[i]), small, open ? Theme.Live : Theme.Muted,
+                             new Rectangle(body.Right - 120, y, 120, 18), StringAlignment.Far);
+                    y += 20;
+                }
+            }
+
+            Paragraph(g, "Records what is on air in MultiCam, without sound. Lyrics and scriptures from EasyWorship are not included.",
+                      small, Theme.Muted, new Rectangle(body.X, body.Bottom - 38, body.Width, 38));
+        }
+
+        void OpenFolder()
+        {
+            try
+            {
+                Directory.CreateDirectory(recorder.Folder);
+                Process.Start("explorer.exe", "\"" + recorder.Folder + "\"");
+            }
+            catch (Exception) { }
+        }
+
+        static string FileSize(string path)
+        {
+            try { return (new FileInfo(path).Length / 1048576.0).ToString("0") + " MB"; }
+            catch (Exception) { return ""; }
+        }
+
+        static string Clock(TimeSpan t)
+        {
+            return ((int)t.TotalHours).ToString("00") + ":" + t.Minutes.ToString("00") + ":" + t.Seconds.ToString("00");
+        }
+
+        static string Shorten(string text, int length)
+        {
+            return text.Length <= length ? text : text.Substring(0, length - 1) + "…";
+        }
+
+        // ---------------------------------------------------------------- bottom bar
+
         void DrawButtons(Graphics g, Rectangle area)
         {
             int x = area.X;
             x = DrawButton(g, x, area, 130, studio.Black ? "SHOW CAMERA" : "BLACK  (0)", studio.Black ? Theme.Live : Theme.Panel, studio.ToggleBlack);
             x = DrawButton(g, x, area, 140, studio.Fade ? "Switch: Fade" : "Switch: Cut", Theme.Panel, ToggleFade);
-            x += 18;
-            x = DrawButton(g, x, area, 120, "Flip camera", Theme.Panel, () => studio.CommandProgram('S'));
-            x = DrawButton(g, x, area, 90, "Zoom  -", Theme.Panel, () => studio.CommandProgram('-'));
-            x = DrawButton(g, x, area, 90, "Zoom  +", Theme.Panel, () => studio.CommandProgram('+'));
 
             int right = area.Right;
-            right -= 170;
-            DrawButton(g, right, area, 170, "Output: " + settings.Width + " x " + settings.Height, Theme.Panel, ChangeSize);
-            if (right - 140 > x)
+            right -= 180;
+            string record = recorder.Running ? "● REC  " + Clock(recorder.Elapsed) : "● Record";
+            DrawButton(g, right, area, 180, record, recorder.Running ? Theme.Live : Theme.Panel, ToggleRecording);
+            right -= 180;
+            if (right > x)
             {
+                DrawButton(g, right, area, 170, "Output: " + settings.Width + " x " + settings.Height, Theme.Panel, ChangeSize);
                 right -= 140;
-                DrawButton(g, right, area, 130, settings.OnTop ? "On top: Yes" : "On top: No", Theme.Panel, delegate
-                {
-                    settings.OnTop = !settings.OnTop;
-                    settings.Save();
-                    var form = FindForm();
-                    if (form != null) form.TopMost = settings.OnTop;
-                });
+                if (right > x)
+                    DrawButton(g, right, area, 130, settings.OnTop ? "On top: Yes" : "On top: No", Theme.Panel, delegate
+                    {
+                        settings.OnTop = !settings.OnTop;
+                        settings.Save();
+                        var form = FindForm();
+                        if (form != null) form.TopMost = settings.OnTop;
+                    });
             }
-        }
-
-        void ChangeSize()
-        {
-            bool larger = settings.Width == 640;
-            var next = larger ? "1024 x 768" : "640 x 480";
-            if (MessageBox.Show(FindForm(), "Change the output to " + next + "?\n\nIt applies after you close and open MultiCam, then EasyWorship. " +
-                                (larger ? "The larger size uses more of the laptop's power." : ""),
-                                "MultiCam", MessageBoxButtons.YesNo) != DialogResult.Yes) return;
-            settings.Width = larger ? 1024 : 640;
-            settings.Height = larger ? 768 : 480;
-            settings.Save();
         }
 
         int DrawButton(Graphics g, int x, Rectangle area, int width, string label, Color color, Action click)
@@ -368,7 +908,19 @@ namespace MultiCam
             return x + width + 10;
         }
 
-        void Chip(Graphics g, Rectangle box, string label, Color color)
+        // ---------------------------------------------------------------- small helpers
+
+        void Chip(Graphics g, Flow flow, string text, bool selected, bool enabled, Action click, Action<Point> right)
+        {
+            int width = (int)Math.Ceiling(g.MeasureString(text, normal).Width) + 24;
+            var box = flow.Next(width);
+            Color fill = selected ? Theme.Accent : (enabled && box.Contains(mouse)) ? Theme.PanelHover : Theme.Chip;
+            Fill(g, box, 8, fill);
+            DrawText(g, text, normal, enabled ? (selected ? Color.White : Theme.Text) : Color.FromArgb(90, 98, 118), box, StringAlignment.Center);
+            if (enabled) hits.Add(new Hit { Area = box, Click = click, Right = right });
+        }
+
+        void DrawPill(Graphics g, Rectangle box, string label, Color color)
         {
             Fill(g, box, 17, Theme.Panel);
             Dot(g, box.X + 14, box.Y + 12, color);
@@ -409,6 +961,11 @@ namespace MultiCam
                 format.FormatFlags = StringFormatFlags.NoWrap;
                 g.DrawString(text, font, brush, box, format);
             }
+        }
+
+        static void Paragraph(Graphics g, string text, Font font, Color color, Rectangle box)
+        {
+            using (var brush = new SolidBrush(color)) g.DrawString(text, font, brush, box);
         }
     }
 }
