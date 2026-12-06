@@ -46,6 +46,13 @@ Open the **Picture** tab, choose a camera, and change brightness, white balance,
 flip and zoom from the laptop. Settings are saved for each phone and sent again when it connects.
 Buttons that are greyed out are not supported by that phone.
 
+## Snapshots
+
+Press **S** or click **Snapshot** to save a picture (JPG) of what is on air. Right-click any camera
+and choose **Snapshot this camera** to save that camera instead. Cameras that are not on air only
+send a half-size preview, so their snapshots are smaller. Pictures go to `Pictures\MultiCam`;
+the **Open folder** button appears after each snapshot.
+
 ## Recording
 Open the **Record** tab or press **Record** at the bottom. MultiCam records what is on air as MP4
 (H.264, no sound yet) into **Videos\MultiCam**, with a new file every 5, 10 or 20 minutes. The

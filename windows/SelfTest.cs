@@ -70,6 +70,24 @@ namespace MultiCam
                                               PhoneLog(phoneLog).Contains("Red setting X 1"), 10), "picture settings reach the phone");
                         Check(log, PhoneLog(phoneLog).Contains("Red message Test hello é"), "message text arrives intact");
 
+                        // ----- snapshots
+                        string pictures = Path.Combine(folder, "pictures");
+                        string onAirFile = Snapshots.Save(studio, null, pictures);
+                        using (var image = new Bitmap(onAirFile))
+                        {
+                            Check(log, image.Width == studio.Width && image.Height == studio.Height, "on-air snapshot has the output size");
+                            Check(log, ColorOf(Rgb(image.GetPixel(40, 40))) == 2, "on-air snapshot shows the camera on air");
+                        }
+                        string cameraFile = Snapshots.Save(studio, red, pictures);
+                        using (var image = new Bitmap(cameraFile))
+                        {
+                            Check(log, ColorOf(Rgb(image.GetPixel(image.Width / 2, image.Height / 2))) == 0, "camera snapshot shows that camera");
+                            log.WriteLine("  camera snapshot is " + image.Width + "x" + image.Height);
+                        }
+                        Check(log, Path.GetFileName(cameraFile).Contains("Camera " + red.Slot + " Red"), "camera snapshot is named after the camera");
+                        Snapshots.Save(studio, null, pictures);
+                        Check(log, Directory.GetFiles(pictures, "*.jpg").Length == 3, "snapshots never overwrite each other");
+
                         // ----- recording, with a new file every 3 seconds
                         string recordings = Path.Combine(folder, "recordings");
                         recorder.Folder = recordings;

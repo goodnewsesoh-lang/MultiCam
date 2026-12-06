@@ -89,6 +89,7 @@ namespace MultiCam
             if (keyData >= Keys.NumPad0 && keyData <= Keys.NumPad9) { Number(keyData - Keys.NumPad0); return true; }
             if (keyData == Keys.B) { Number(0); return true; }
             if (keyData == Keys.F) { canvas.ToggleFade(); return true; }
+            if (keyData == Keys.S) { canvas.TakeSnapshot(null); return true; }
             return base.ProcessCmdKey(ref msg, keyData);
         }
 
@@ -287,6 +288,8 @@ namespace MultiCam
         {
             var menu = new ContextMenuStrip();
             menu.Items.Add("Put on air", null, delegate { studio.Select(phone); });
+            var snap = menu.Items.Add("Snapshot this camera", null, delegate { TakeSnapshot(phone); });
+            snap.Enabled = phone.HasFrame;
             menu.Items.Add("Send a message", null, delegate { sendSlot = phone.Slot; SetTab(Tab.Messages); FocusInput(); });
             menu.Items.Add("Adjust picture", null, delegate { pictureSlot = phone.Slot; SetTab(Tab.Picture); });
             var remove = menu.Items.Add("Remove from list", null, delegate { studio.Remove(phone); });
@@ -326,6 +329,41 @@ namespace MultiCam
             if (sendSlot != 0 && target == null) return;
             studio.Messages.Send(target, text);
             Invalidate();
+        }
+
+        string notice = "";
+        bool noticeBad;
+        DateTime noticeAt = DateTime.MinValue;
+        DateTime flashAt = DateTime.MinValue;
+        public string SnapshotFolder = Snapshots.DefaultFolder;
+
+        /// <summary>phone null means the picture that is on air.</summary>
+        public void TakeSnapshot(Phone phone)
+        {
+            try
+            {
+                string path = Snapshots.Save(studio, phone, SnapshotFolder);
+                notice = "Snapshot saved: " + Path.GetFileName(path);
+                noticeBad = false;
+                flashAt = DateTime.Now;
+            }
+            catch (Exception e)
+            {
+                notice = "Snapshot failed: " + e.Message;
+                noticeBad = true;
+            }
+            noticeAt = DateTime.Now;
+            Invalidate();
+        }
+
+        void OpenSnapshotFolder()
+        {
+            try
+            {
+                Directory.CreateDirectory(SnapshotFolder);
+                Process.Start("explorer.exe", "\"" + SnapshotFolder + "\"");
+            }
+            catch (Exception) { }
         }
 
         void ToggleRecording()
@@ -430,6 +468,27 @@ namespace MultiCam
             studio.DrawOutput(g, picture);
             if (program != null && !black)
                 using (var pen = new Pen(color, 3)) g.DrawRectangle(pen, picture);
+
+            double flash = (DateTime.Now - flashAt).TotalMilliseconds;
+            if (flash >= 0 && flash < 250)
+                using (var brush = new SolidBrush(Color.FromArgb((int)(150 * (1 - flash / 250)), Color.White)))
+                    g.FillRectangle(brush, picture);
+
+            if ((DateTime.Now - noticeAt).TotalSeconds < 6 && notice.Length > 0)
+            {
+                var bar = new Rectangle(picture.X, picture.Bottom - 34, picture.Width, 34);
+                using (var brush = new SolidBrush(Color.FromArgb(210, 10, 12, 18))) g.FillRectangle(brush, bar);
+                int link = noticeBad ? 0 : 110;
+                DrawText(g, notice, normal, noticeBad ? Theme.Warn : Theme.Good,
+                         new Rectangle(bar.X + 10, bar.Y, bar.Width - 20 - link, bar.Height), StringAlignment.Near);
+                if (link > 0)
+                {
+                    var open = new Rectangle(bar.Right - link - 6, bar.Y + 4, link, bar.Height - 8);
+                    Fill(g, open, 6, Theme.Chip);
+                    DrawText(g, "Open folder", normal, Theme.Text, open, StringAlignment.Center);
+                    hits.Add(new Hit { Area = open, Click = OpenSnapshotFolder });
+                }
+            }
         }
 
         void DrawCameras(Graphics g, Rectangle area, List<Phone> phones)
@@ -876,6 +935,7 @@ namespace MultiCam
             int x = area.X;
             x = DrawButton(g, x, area, 130, studio.Black ? "SHOW CAMERA" : "BLACK  (0)", studio.Black ? Theme.Live : Theme.Panel, studio.ToggleBlack);
             x = DrawButton(g, x, area, 140, studio.Fade ? "Switch: Fade" : "Switch: Cut", Theme.Panel, ToggleFade);
+            x = DrawButton(g, x, area, 130, "Snapshot  (S)", Theme.Panel, delegate { TakeSnapshot(null); });
 
             int right = area.Right;
             right -= 180;

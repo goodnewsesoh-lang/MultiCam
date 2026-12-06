@@ -92,6 +92,15 @@ namespace MultiCam
             }
         }
 
+        /// <summary>A copy of the newest picture (the half-size preview unless this camera is on air), or null.</summary>
+        public Bitmap CopyPicture()
+        {
+            lock (frameLock)
+            {
+                return frame == null ? null : new Bitmap(frame);
+            }
+        }
+
         /// <summary>Draws the newest picture inside the area, keeping its shape.</summary>
         public bool Draw(Graphics g, Rectangle area)
         {
@@ -346,6 +355,12 @@ namespace MultiCam
                 try { Native.CopyMemory(destination, bits.Scan0, (UIntPtr)(uint)(Width * Height * 3)); }
                 finally { output.UnlockBits(bits); }
             }
+        }
+
+        /// <summary>A copy of exactly what EasyWorship receives.</summary>
+        public Bitmap CopyOutputPicture()
+        {
+            lock (outputLock) return new Bitmap(output);
         }
 
         /// <summary>Draws exactly what EasyWorship receives.</summary>
