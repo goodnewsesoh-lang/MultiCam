@@ -81,7 +81,7 @@ namespace MultiCam
                         string cameraFile = Snapshots.Save(studio, red, pictures);
                         using (var image = new Bitmap(cameraFile))
                         {
-                            Check(log, ColorOf(Rgb(image.GetPixel(image.Width / 2, image.Height / 2))) == 0, "camera snapshot shows that camera");
+                            Check(log, ColorOf(Rgb(image.GetPixel(10, 10))) == 0, "camera snapshot shows that camera");
                             log.WriteLine("  camera snapshot is " + image.Width + "x" + image.Height);
                         }
                         Check(log, Path.GetFileName(cameraFile).Contains("Camera " + red.Slot + " Red"), "camera snapshot is named after the camera");
