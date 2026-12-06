@@ -11,6 +11,9 @@ import java.net.InetSocketAddress;
 import java.net.Socket;
 import java.net.SocketTimeoutException;
 import java.nio.charset.Charset;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.ThreadFactory;
 
 /**
  * Finds the laptop and sends pictures to it. Plain Java, so the build can test it on a PC.
@@ -61,6 +64,14 @@ public class StreamClient {
     private volatile DatagramSocket discovery;
     private Thread thread;
     private int unanswered;
+    // Android forbids network writes on the screen thread, so replies and caps go through this one.
+    private final ExecutorService writer = Executors.newSingleThreadExecutor(new ThreadFactory() {
+        @Override public Thread newThread(Runnable r) {
+            Thread t = new Thread(r, "stream-writer");
+            t.setDaemon(true);
+            return t;
+        }
+    });
 
     public StreamClient(String id, String name, String manualHost, Source source, Listener listener) {
         this.id = id;
@@ -84,6 +95,7 @@ public class StreamClient {
         DatagramSocket d = discovery;
         if (d != null) d.close();
         if (thread != null) thread.interrupt();
+        writer.shutdown();
     }
 
     /** What this phone's camera can do: flags, white balance modes, 0, 0. */
@@ -93,34 +105,48 @@ public class StreamClient {
     }
 
     private void sendCaps() {
-        byte[] c = caps;
-        DataOutputStream o = output;
-        if (c == null || o == null) return;
-        try {
-            synchronized (outLock) {
-                o.writeByte('I');
-                o.write(c, 0, 4);
-                o.flush();
+        runWrite(new Runnable() {
+            @Override public void run() {
+                byte[] c = caps;
+                DataOutputStream o = output;
+                if (c == null || o == null) return;
+                try {
+                    synchronized (outLock) {
+                        o.writeByte('I');
+                        o.write(c, 0, 4);
+                        o.flush();
+                    }
+                } catch (IOException e) {
+                    closeQuietly();
+                }
             }
-        } catch (IOException e) {
-            closeQuietly();
-        }
+        });
+    }
+
+    private void runWrite(Runnable job) {
+        try {
+            writer.execute(job);
+        } catch (RuntimeException ignored) { }
     }
 
     /** Tells the laptop what the cameraman did with a message: 2 OK, 3 can't. */
-    public void reply(int id, int status) {
-        DataOutputStream o = output;
-        if (o == null) return;
-        try {
-            synchronized (outLock) {
-                o.writeByte('K');
-                o.writeInt(id);
-                o.writeByte(status);
-                o.flush();
+    public void reply(final int id, final int status) {
+        runWrite(new Runnable() {
+            @Override public void run() {
+                DataOutputStream o = output;
+                if (o == null) return;
+                try {
+                    synchronized (outLock) {
+                        o.writeByte('K');
+                        o.writeInt(id);
+                        o.writeByte(status);
+                        o.flush();
+                    }
+                } catch (IOException e) {
+                    closeQuietly();
+                }
             }
-        } catch (IOException e) {
-            closeQuietly();
-        }
+        });
     }
 
     private void closeQuietly() {

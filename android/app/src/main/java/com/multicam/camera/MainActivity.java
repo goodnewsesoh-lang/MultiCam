@@ -28,6 +28,7 @@ import android.widget.CheckBox;
 import android.widget.EditText;
 import android.widget.FrameLayout;
 import android.widget.LinearLayout;
+import android.widget.ScrollView;
 import android.widget.TextView;
 
 import java.util.ArrayList;
@@ -168,9 +169,17 @@ public class MainActivity extends Activity
         messageBox.addView(from);
         messageText = new TextView(this);
         messageText.setTextColor(Color.WHITE);
-        messageText.setTextSize(30);
+        messageText.setTextSize(26);
         messageText.setPadding(0, dp(8), 0, dp(12));
-        messageBox.addView(messageText);
+        // long messages scroll inside a limited height so the OK button is always on screen
+        ScrollView messageScroll = new ScrollView(this) {
+            @Override protected void onMeasure(int w, int h) {
+                int limit = Math.max(dp(60), root.getHeight() * 45 / 100);
+                super.onMeasure(w, MeasureSpec.makeMeasureSpec(limit, MeasureSpec.AT_MOST));
+            }
+        };
+        messageScroll.addView(messageText);
+        messageBox.addView(messageScroll, new LinearLayout.LayoutParams(-1, -2));
         messageMore = new TextView(this);
         messageMore.setTextColor(WARN);
         messageMore.setTextSize(13);
@@ -191,8 +200,8 @@ public class MainActivity extends Activity
         answers.addView(ok, okParams);
         answers.addView(cannot, new LinearLayout.LayoutParams(0, dp(56), 1));
         messageBox.addView(answers, new LinearLayout.LayoutParams(-1, -2));
-        FrameLayout.LayoutParams centre = new FrameLayout.LayoutParams(-1, -2, Gravity.CENTER);
-        centre.setMargins(dp(24), 0, dp(130), 0);
+        FrameLayout.LayoutParams centre = new FrameLayout.LayoutParams(-1, -2, Gravity.CENTER_VERTICAL | Gravity.START);
+        centre.setMargins(dp(16), 0, dp(120), 0);
         root.addView(messageBox, centre);
 
         LinearLayout side = new LinearLayout(this);
