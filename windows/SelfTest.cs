@@ -115,7 +115,7 @@ namespace MultiCam
 
                         // the imitation phones draw a little text of their own, so compare with what is there at the start
                         int baseLyrics = CountWhite(studio, 60, 330, 580, 465);
-                        int baseLyricsLow = CountWhite(studio, 60, 400, 580, 465);
+                        int baseLyricsLow = CountWhite(studio, 330, 400, 580, 465);
                         int baseLowerSmall = CountText(studio, 20, 250, 330, 330);
                         int baseLowerLow = CountText(studio, 20, 380, 330, 465);
                         int baseWide = CountText(studio, 20, 250, 620, 380);
@@ -124,13 +124,13 @@ namespace MultiCam
                         Check(log, Wait(() => CountWhite(studio, 60, 330, 580, 465) > baseLyrics + 150, 5), "lyrics show");
                         layers.ShowLower(0, "TESTIMONIES", "");
                         Check(log, Wait(() => CountText(studio, 20, 250, 330, 330) > baseLowerSmall + 300, 5), "lower third shows above the lyrics");
-                        Check(log, CountWhite(studio, 60, 400, 580, 465) > baseLyricsLow + 100, "lyrics are still there with the lower third");
+                        Check(log, CountWhite(studio, 330, 400, 580, 465) > baseLyricsLow + 100, "lyrics are still there with the lower third");
                         layers.HideLyrics();
-                        Check(log, Wait(() => CountWhite(studio, 60, 400, 580, 465) < baseLyricsLow + 20, 5), "lyrics can be hidden alone");
+                        Check(log, Wait(() => CountWhite(studio, 330, 400, 580, 465) < baseLyricsLow + 20, 5), "lyrics can be hidden alone");
                         Check(log, CountText(studio, 20, 380, 330, 465) > baseLowerLow + 300, "lower third stays when lyrics are hidden");
-                        layers.ShowLyrics("Second slide");
+                        layers.ShowLyrics("Second slide with a longer line of words");
                         layers.HideLower();
-                        Check(log, Wait(() => CountText(studio, 20, 250, 330, 330) < baseLowerSmall + 20 && CountWhite(studio, 60, 400, 580, 465) > baseLyricsLow + 50, 5),
+                        Check(log, Wait(() => CountText(studio, 20, 250, 330, 330) < baseLowerSmall + 20 && CountWhite(studio, 330, 400, 580, 465) > baseLyricsLow + 50, 5),
                               "lower third can be hidden alone");
                         layers.ShowLower(1, "Reasons for Thanksgiving", "3. For all of God's benefits (Psalm 103:1-5).");
                         Check(log, Wait(() => CountText(studio, 20, 250, 620, 380) > baseWide + 1500, 5), "wide sermon bar shows");
