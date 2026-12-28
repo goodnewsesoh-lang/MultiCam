@@ -46,6 +46,19 @@ Open the **Picture** tab, choose a camera, and change brightness, white balance,
 flip and zoom from the laptop. Settings are saved for each phone and sent again when it connects.
 Buttons that are greyed out are not supported by that phone.
 
+## Logo, lyrics, lower third, sermon notes and Bible
+
+Side-panel pages (all drawn on the on-air picture, so EasyWorship, recordings and snapshots carry them):
+
+- **Logo**: add several church logos, pick one, choose the corner, size and see-through level. Key **L** hides or shows it. It disappears on the Black screen.
+- **Lyrics**: type or paste a song, a blank line starts a new slide. Click a slide, or use the arrow keys. Key **H** hides or shows the lyrics.
+- **Lower third**: heading and second line, plus a saved order-of-service list. Key **T** hides or shows it. It stays until hidden.
+- **Sermon**: one point per line (`Heading | point` for its own heading), shown in a wide bar. Arrow keys move through the points.
+- **Bible**: KJV and World English Bible (both public domain, kept inside the program, no internet needed). Search by words or type a place such as John 3:16. Show the chosen verses on screen if wanted.
+
+Lyrics and the lower third can be on screen together and are hidden separately.
+Saved songs, notes, logos and the order of service are in `%AppData%\MultiCam`.
+
 ## Snapshots
 
 Press **S** or click **Snapshot** to save a picture (JPG) of what is on air. Right-click any camera
