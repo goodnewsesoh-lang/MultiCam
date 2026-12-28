@@ -104,7 +104,7 @@ jobs:
           $vs = & "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe" -latest -property installationPath
           $csc = "$vs\MSBuild\Current\Bin\Roslyn\csc.exe"
           $references = 'mscorlib','System','System.Core','System.Drawing','System.Windows.Forms' | ForEach-Object { "/reference:$net\$_.dll" }
-          & $csc /noconfig /nostdlib+ /nologo /optimize+ /platform:x86 /target:winexe /win32icon:windows\app.ico /out:out\MultiCam.exe $references windows\*.cs
+          & $csc /noconfig /nostdlib+ /nologo /optimize+ /platform:x86 /target:winexe /win32icon:windows\app.ico /resource:windows\data\kjv.txt,MultiCam.kjv.txt /resource:windows\data\web.txt,MultiCam.web.txt /out:out\MultiCam.exe $references windows\*.cs
           if ($LASTEXITCODE -ne 0) { exit 1 }
           Copy-Item softcam\dist\bin\Win32\softcam.dll out\
           Copy-Item softcam\LICENSE out\Softcam-LICENSE.txt

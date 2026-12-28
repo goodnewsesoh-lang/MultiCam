@@ -140,7 +140,9 @@ namespace MultiCam
         bool black;
 
         readonly object outputLock = new object();
-        readonly Bitmap output;
+        readonly Bitmap output;       // the camera picture only
+        readonly Bitmap composed;     // camera picture plus logo and graphics: what EasyWorship, recordings and snapshots get
+        public readonly Overlays Overlays;
         readonly Bitmap fadeFrom;
         IntPtr camera = IntPtr.Zero;
         IntPtr sendBuffer;
@@ -148,15 +150,18 @@ namespace MultiCam
         volatile bool running = true;
         readonly Thread mixer;
 
-        public Studio(int width, int height)
+        public Studio(int width, int height, Settings settings = null)
         {
             Width = width;
             Height = height;
+            Overlays = new Overlays(width, height, settings ?? new Settings());
             Profiles = new ProfileStore(System.IO.Path.Combine(Settings.DataFolder, "cameras.txt"));
             Messages = new MessageCenter(this, Settings.DataFolder);
             output = new Bitmap(width, height, PixelFormat.Format24bppRgb);
+            composed = new Bitmap(width, height, PixelFormat.Format24bppRgb);
             fadeFrom = new Bitmap(width, height, PixelFormat.Format24bppRgb);
             using (var g = Graphics.FromImage(output)) g.Clear(Color.Black);
+            using (var g = Graphics.FromImage(composed)) g.Clear(Color.Black);
             sendBuffer = Marshal.AllocHGlobal(width * height * 3);
 
             try
@@ -351,27 +356,27 @@ namespace MultiCam
             lock (outputLock)
             {
                 // The width is 640 or 1024, so a row is a multiple of 4 bytes and has no padding.
-                var bits = output.LockBits(new Rectangle(0, 0, Width, Height), ImageLockMode.ReadOnly, PixelFormat.Format24bppRgb);
+                var bits = composed.LockBits(new Rectangle(0, 0, Width, Height), ImageLockMode.ReadOnly, PixelFormat.Format24bppRgb);
                 try { Native.CopyMemory(destination, bits.Scan0, (UIntPtr)(uint)(Width * Height * 3)); }
-                finally { output.UnlockBits(bits); }
+                finally { composed.UnlockBits(bits); }
             }
         }
 
         /// <summary>A copy of exactly what EasyWorship receives.</summary>
         public Bitmap CopyOutputPicture()
         {
-            lock (outputLock) return new Bitmap(output);
+            lock (outputLock) return new Bitmap(composed);
         }
 
         /// <summary>Draws exactly what EasyWorship receives.</summary>
         public void DrawOutput(Graphics g, Rectangle area)
         {
-            lock (outputLock) g.DrawImage(output, area);
+            lock (outputLock) g.DrawImage(composed, area);
         }
 
         public Color SampleOutput(int x, int y)
         {
-            lock (outputLock) return output.GetPixel(x, y);
+            lock (outputLock) return composed.GetPixel(x, y);
         }
 
         void MixLoop()
@@ -385,7 +390,8 @@ namespace MultiCam
                 try
                 {
                     Phone wanted;
-                    lock (Sync) wanted = black ? null : program;
+                    bool blackNow;
+                    lock (Sync) { blackNow = black; wanted = black ? null : program; }
                     // Keep the old picture until the new camera has one to show.
                     if (wanted != null && !wanted.HasFrame) wanted = shown;
 
@@ -426,11 +432,18 @@ namespace MultiCam
                             }
                         }
 
+                        // camera picture + logo and graphics
+                        using (var g = Graphics.FromImage(composed))
+                        {
+                            g.DrawImageUnscaled(output, 0, 0);
+                            Overlays.Draw(g, blackNow);
+                        }
+
                         if (camera != IntPtr.Zero)
                         {
-                            var bits = output.LockBits(full, ImageLockMode.ReadOnly, PixelFormat.Format24bppRgb);
+                            var bits = composed.LockBits(full, ImageLockMode.ReadOnly, PixelFormat.Format24bppRgb);
                             try { Native.CopyMemory(sendBuffer, bits.Scan0, (UIntPtr)(uint)(Width * Height * 3)); }
-                            finally { output.UnlockBits(bits); }
+                            finally { composed.UnlockBits(bits); }
                         }
                     }
 
@@ -458,7 +471,9 @@ namespace MultiCam
             camera = IntPtr.Zero;
             Marshal.FreeHGlobal(sendBuffer);
             output.Dispose();
+            composed.Dispose();
             fadeFrom.Dispose();
+            Overlays.Dispose();
         }
     }
 }

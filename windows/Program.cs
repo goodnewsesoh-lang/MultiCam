@@ -30,7 +30,7 @@ namespace MultiCam
                 }
 
                 var settings = Settings.Load();
-                using (var studio = new Studio(settings.Width, settings.Height))
+                using (var studio = new Studio(settings.Width, settings.Height, settings))
                 {
                     studio.Fade = settings.Fade;
                     PhoneServer server;

@@ -89,6 +89,11 @@ namespace MultiCam
             if (keyData >= Keys.NumPad0 && keyData <= Keys.NumPad9) { Number(keyData - Keys.NumPad0); return true; }
             if (keyData == Keys.B) { Number(0); return true; }
             if (keyData == Keys.F) { canvas.ToggleFade(); return true; }
+            if (keyData == Keys.L) { canvas.ToggleLogo(); return true; }
+            if (keyData == Keys.H) { canvas.Layers().ToggleLyrics(); return true; }
+            if (keyData == Keys.T) { canvas.Layers().ToggleLower(); return true; }
+            if (keyData == Keys.Right || keyData == Keys.Down || keyData == Keys.PageDown) { if (canvas.Step(1)) return true; }
+            if (keyData == Keys.Left || keyData == Keys.Up || keyData == Keys.PageUp) { if (canvas.Step(-1)) return true; }
             if (keyData == Keys.S) { canvas.TakeSnapshot(null); return true; }
             return base.ProcessCmdKey(ref msg, keyData);
         }
@@ -132,9 +137,9 @@ namespace MultiCam
     }
 
     /// <summary>The whole screen is drawn here: header, program monitor, multiview, side panel and buttons.</summary>
-    public class Canvas : Control
+    public partial class Canvas : Control
     {
-        enum Tab { Messages, Picture, Record }
+        enum Tab { Messages, Picture, Record, Logo, Lyrics, Lower, Sermon, Bible }
 
         class Hit
         {
@@ -226,9 +231,10 @@ namespace MultiCam
                 }
             };
             Controls.Add(input);
+            InitGraphicsTabs();
         }
 
-        public bool TypingInBox { get { return input.Visible && input.Focused; } }
+        public bool TypingInBox { get { return (input.Visible && input.Focused) || TypingInGraphicsBox; } }
 
         public void ToggleFade()
         {
@@ -407,6 +413,7 @@ namespace MultiCam
         public void Render(Graphics g, Size size)
         {
             hits.Clear();
+            scrollers.Clear();
             g.Clear(Theme.Background);
             g.SmoothingMode = SmoothingMode.AntiAlias;
             g.TextRenderingHint = TextRenderingHint.ClearTypeGridFit;
@@ -559,27 +566,35 @@ namespace MultiCam
         {
             Fill(g, area, 10, Theme.Panel);
 
-            // tabs
-            string[] names = { "Messages", "Picture", "Record" };
-            int tabWidth = area.Width / 3;
-            for (int i = 0; i < 3; i++)
+            // tabs, two rows of four
+            string[] names = { "Messages", "Picture", "Record", "Logo", "Lyrics", "Lower third", "Sermon", "Bible" };
+            int tabWidth = area.Width / 4;
+            for (int i = 0; i < names.Length; i++)
             {
-                var box = new Rectangle(area.X + i * tabWidth, area.Y, tabWidth, 40);
+                var box = new Rectangle(area.X + (i % 4) * tabWidth, area.Y + (i / 4) * 32, tabWidth, 32);
                 bool active = (int)tab == i;
                 DrawText(g, names[i], bold, active ? Theme.Text : Theme.Muted, box, StringAlignment.Center);
                 if (active) using (var brush = new SolidBrush(Theme.Accent)) g.FillRectangle(brush, box.X + 14, box.Bottom - 3, box.Width - 28, 3);
-                if (i == 2 && recorder.Running) Dot(g, box.X + 14, box.Y + 15, Theme.Live);
+                if (i == 2 && recorder.Running) Dot(g, box.X + 10, box.Y + 11, Theme.Live);
+                if (i == 4 && studio.Overlays.LyricsVisible) Dot(g, box.X + 10, box.Y + 11, Theme.Good);
+                if ((i == 5 || i == 6 || i == 7) && studio.Overlays.LowerVisible && LowerSource == i) Dot(g, box.X + 10, box.Y + 11, Theme.Good);
                 var next = (Tab)i;
                 hits.Add(new Hit { Area = box, Click = () => SetTab(next) });
             }
-            using (var pen = new Pen(Theme.Line)) g.DrawLine(pen, area.X + 10, area.Y + 40, area.Right - 10, area.Y + 40);
+            using (var pen = new Pen(Theme.Line)) g.DrawLine(pen, area.X + 10, area.Y + 66, area.Right - 10, area.Y + 66);
 
-            var body = new Rectangle(area.X + 14, area.Y + 54, area.Width - 28, area.Height - 66);
+            var body = new Rectangle(area.X + 14, area.Y + 78, area.Width - 28, area.Height - 90);
+            BeginBoxes();
             bool messages = tab == Tab.Messages;
             if (messages) DrawMessages(g, body, phones);
-            else if (input.Visible) input.Visible = false;
             if (tab == Tab.Picture) DrawPicture(g, body, phones);
             if (tab == Tab.Record) DrawRecord(g, body);
+            if (tab == Tab.Logo) DrawLogoTab(g, body);
+            if (tab == Tab.Lyrics) DrawLyricsTab(g, body);
+            if (tab == Tab.Lower) DrawLowerTab(g, body);
+            if (tab == Tab.Sermon) DrawSermonTab(g, body);
+            if (tab == Tab.Bible) DrawBibleTab(g, body);
+            EndBoxes(messages);
         }
 
         void DrawMessages(Graphics g, Rectangle body, List<Phone> phones)

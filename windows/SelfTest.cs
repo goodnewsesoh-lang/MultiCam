@@ -20,7 +20,7 @@ namespace MultiCam
                 {
                     Directory.CreateDirectory(folder);
                     var settings = new Settings();
-                    using (var studio = new Studio(settings.Width, settings.Height))
+                    using (var studio = new Studio(settings.Width, settings.Height, settings))
                     using (var server = new PhoneServer(studio))
                     using (var recorder = new Recorder(studio, settings))
                     {
@@ -87,6 +87,90 @@ namespace MultiCam
                         Check(log, Path.GetFileName(cameraFile).Contains("Camera " + red.Slot + " Red"), "camera snapshot is named after the camera");
                         Snapshots.Save(studio, null, pictures);
                         Check(log, Directory.GetFiles(pictures, "*.jpg").Length == 3, "snapshots never overwrite each other");
+
+                        // ----- logo, lyrics, lower third
+                        Bible.LoadAll();
+                        Check(log, Bible.Ready && Bible.LoadError == null, "the Bible texts load");
+                        var layers = studio.Overlays;
+                        string logoPng = Path.Combine(folder, "test-logo.png");
+                        using (var logo = new Bitmap(100, 100))
+                        {
+                            using (var g = Graphics.FromImage(logo)) g.Clear(Color.FromArgb(255, 230, 0));
+                            logo.Save(logoPng, ImageFormat.Png);
+                        }
+                        string logoName = layers.Logos.Import(logoPng);
+                        settings.LogoName = logoName; settings.LogoCorner = 1; settings.LogoSize = 14; settings.LogoOpacity = 100; settings.LogoOn = true;
+                        layers.LogoChanged();
+                        Check(log, layers.LogoAvailable, "the logo loads");
+                        Check(log, Wait(() => IsYellow(studio.SampleOutput(580, 60)), 5), "logo shows top right");
+                        studio.ToggleBlack();
+                        Check(log, Wait(() => !IsYellow(studio.SampleOutput(580, 60)), 5), "logo goes away on the black screen");
+                        studio.ToggleBlack();
+                        Check(log, Wait(() => IsYellow(studio.SampleOutput(580, 60)), 5), "logo is back after black");
+                        settings.LogoCorner = 2; layers.LogoChanged();
+                        Check(log, Wait(() => IsYellow(studio.SampleOutput(60, 420)) && !IsYellow(studio.SampleOutput(580, 60)), 5), "logo moves to bottom left");
+                        settings.LogoOn = false;
+                        Check(log, Wait(() => !IsYellow(studio.SampleOutput(60, 420)), 5), "logo can be switched off");
+                        settings.LogoOn = true; settings.LogoCorner = 1; layers.LogoChanged();
+
+                        Check(log, Wait(() => CountText(studio, 60, 330, 580, 465) < 20, 5), "no words on screen at the start");
+                        layers.ShowLyrics("Glory to God in the Highest\nHallelujah");
+                        Check(log, Wait(() => CountWhite(studio, 60, 330, 580, 465) > 150, 5), "lyrics show");
+                        layers.ShowLower(0, "TESTIMONIES", "");
+                        Check(log, Wait(() => CountText(studio, 20, 250, 330, 330) > 300, 5), "lower third shows above the lyrics");
+                        Check(log, CountWhite(studio, 60, 400, 580, 465) > 100, "lyrics are still there with the lower third");
+                        layers.HideLyrics();
+                        Check(log, Wait(() => CountWhite(studio, 60, 400, 580, 465) < 20, 5), "lyrics can be hidden alone");
+                        Check(log, CountText(studio, 20, 380, 330, 465) > 300, "lower third stays when lyrics are hidden");
+                        layers.ShowLyrics("Second slide");
+                        layers.HideLower();
+                        Check(log, Wait(() => CountText(studio, 20, 250, 330, 330) < 20 && CountWhite(studio, 60, 400, 580, 465) > 50, 5),
+                              "lower third can be hidden alone");
+                        layers.ShowLower(1, "Reasons for Thanksgiving", "3. For all of God's benefits (Psalm 103:1-5).");
+                        Check(log, Wait(() => CountText(studio, 20, 250, 620, 380) > 1500, 5), "wide sermon bar shows");
+                        Screenshot(studio, settings, recorder, Path.Combine(folder, "graphics-on-air.png"));
+                        layers.HideLyrics();
+                        layers.HideLower();
+                        Check(log, Wait(() => CountText(studio, 20, 250, 620, 465) < 20, 5), "all words can be hidden");
+
+                        // snapshot carries the graphics
+                        layers.ShowLower(0, "OFFERING", "");
+                        Thread.Sleep(300);
+                        string withGraphics = Snapshots.Save(studio, null, pictures);
+                        using (var image = new Bitmap(withGraphics))
+                            Check(log, IsYellow(image.GetPixel(580, 60)), "snapshots include the logo");
+                        layers.HideLower();
+
+                        // ----- Bible
+                        var kjv = Bible.Get("KJV");
+                        var web = Bible.Get("WEB");
+                        Check(log, kjv.Count == 31102 && web.Count > 31000, "both Bibles are complete (" + kjv.Count + " and " + web.Count + " verses)");
+                        string corrected;
+                        var found = kjv.Search("God so loved the world", out corrected, 20);
+                        Check(log, found.Count > 0 && kjv.Reference(found[0]) == "John 3:16", "KJV search finds John 3:16");
+                        found = web.Search("for god so loved the world that he gave", out corrected, 20);
+                        Check(log, found.Count > 0 && web.Reference(found[0]) == "John 3:16", "WEB search finds John 3:16");
+                        found = kjv.Search("cast your burden", out corrected, 20);
+                        Check(log, found.Count > 0 && kjv.Reference(found[0]) == "Psalms 55:22", "search finds Psalm 55:22 (cast thy burden)... " + (found.Count > 0 ? kjv.Reference(found[0]) : "none"));
+                        found = kjv.Search("everlasting lyfe", out corrected, 20);
+                        Check(log, found.Count > 0 && corrected == "everlasting life", "a spelling mistake is corrected");
+                        found = kjv.Search("zzzzqqqq", out corrected, 20);
+                        Check(log, found.Count == 0, "nonsense finds nothing");
+                        BibleReference reference;
+                        Check(log, Bible.TryParse("Psalm 103:1-5", out reference) && reference.Book == 18 && reference.Chapter == 103 && reference.FromVerse == 1 && reference.ToVerse == 5, "reference Psalm 103:1-5");
+                        Check(log, Bible.TryParse("1 cor 13", out reference) && reference.Book == 45 && reference.Chapter == 13 && reference.FromVerse == 0, "reference 1 cor 13");
+                        Check(log, Bible.TryParse("first john 4:8", out reference) && reference.Book == 61 && reference.Chapter == 4 && reference.FromVerse == 8, "reference first john 4:8");
+                        Check(log, Bible.TryParse("jn 3.16", out reference) && reference.Book == 42 && reference.FromVerse == 16, "reference jn 3.16");
+                        Check(log, !Bible.TryParse("love one another", out reference), "words are not a reference");
+                        Check(log, kjv.Text[kjv.Find(42, 3, 16)].StartsWith("For God so loved"), "John 3:16 text");
+
+                        // the new pages draw without errors
+                        string[] pages = { "messages", "picture", "record", "logo", "lyrics", "lower", "sermon", "bible" };
+                        for (int i = 3; i < pages.Length; i++)
+                            Screenshot(studio, settings, recorder, Path.Combine(folder, "page-" + pages[i] + ".png"), i);
+                        layers.Logos.Remove(logoName);
+                        settings.LogoName = "";
+                        layers.LogoChanged();
 
                         // ----- recording, with a new file every 3 seconds
                         string recordings = Path.Combine(folder, "recordings");
@@ -182,6 +266,36 @@ namespace MultiCam
             return ColorOf(Rgb(studio.SampleOutput(40, 40)));
         }
 
+        static bool IsYellow(Color c) { return c.R > 200 && c.G > 180 && c.B < 90; }
+
+        /// <summary>Pixels that are almost white (lyrics are white text).</summary>
+        static int CountWhite(Studio studio, int x1, int y1, int x2, int y2)
+        {
+            int count = 0;
+            using (var image = studio.CopyOutputPicture())
+                for (int y = y1; y < y2; y += 2)
+                    for (int x = x1; x < x2; x += 2)
+                    {
+                        var c = image.GetPixel(x, y);
+                        if (c.R > 235 && c.G > 235 && c.B > 235) count++;
+                    }
+            return count;
+        }
+
+        /// <summary>Pixels that are not the plain blue camera picture, so something was drawn there.</summary>
+        static int CountText(Studio studio, int x1, int y1, int x2, int y2)
+        {
+            int count = 0;
+            using (var image = studio.CopyOutputPicture())
+                for (int y = y1; y < y2; y += 2)
+                    for (int x = x1; x < x2; x += 2)
+                    {
+                        var c = image.GetPixel(x, y);
+                        if (!(c.B > 150 && c.R < 90 && c.G < 90)) count++;
+                    }
+            return count;
+        }
+
         static uint Rgb(Color c) { return (uint)((c.R << 16) | (c.G << 8) | c.B); }
 
         static int ColorOf(uint rgb)
@@ -211,12 +325,13 @@ namespace MultiCam
             log.WriteLine("ok: " + what);
         }
 
-        static void Screenshot(Studio studio, Settings settings, Recorder recorder, string file)
+        static void Screenshot(Studio studio, Settings settings, Recorder recorder, string file, int page = -1)
         {
             var size = new Size(1366, 728);
             using (var canvas = new Canvas(studio, settings, recorder) { Size = size })
             using (var image = new Bitmap(size.Width, size.Height, PixelFormat.Format24bppRgb))
             {
+                if (page >= 0) canvas.ShowPageForTest(page);
                 using (var g = Graphics.FromImage(image)) canvas.Render(g, size);
                 image.Save(file, ImageFormat.Png);
             }
