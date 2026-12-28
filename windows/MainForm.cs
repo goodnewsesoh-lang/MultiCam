@@ -147,6 +147,7 @@ namespace MultiCam
             public Action Click;
             public Phone Phone;
             public Action<int> Drag;
+            public Action<Point> DragPoint;
             public Action DragEnd;
             public Action<Point> Right;
         }
@@ -250,6 +251,7 @@ namespace MultiCam
         {
             mouse = e.Location;
             if (dragging != null && dragging.Drag != null) dragging.Drag(e.X);
+            if (dragging != null && dragging.DragPoint != null) dragging.DragPoint(e.Location);
             Cursor = hits.Exists(h => h.Area.Contains(mouse)) ? Cursors.Hand : Cursors.Default;
             Invalidate();
         }
@@ -267,7 +269,12 @@ namespace MultiCam
             if (hit == null) return;
             if (e.Button == MouseButtons.Left)
             {
-                if (hit.Drag != null) { dragging = hit; hit.Drag(e.X); }
+                if (hit.Drag != null || hit.DragPoint != null)
+                {
+                    dragging = hit;
+                    if (hit.Drag != null) hit.Drag(e.X);
+                    if (hit.DragPoint != null) hit.DragPoint(e.Location);
+                }
                 else if (hit.Click != null) hit.Click();
             }
             if (e.Button == MouseButtons.Right)

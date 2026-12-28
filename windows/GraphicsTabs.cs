@@ -41,6 +41,7 @@ namespace MultiCam
 
         // sermon notes
         readonly ScrollState sermonScroll = new ScrollState();
+        readonly ScrollState orderScroll = new ScrollState();
         List<string> sermonPoints = new List<string>();
         string sermonPointsFor = "";
         int sermonCurrent = -1;
@@ -100,6 +101,7 @@ namespace MultiCam
             sermonTitle.Text = "Thanksgiving";
             sermonText.Text = "Reasons for Thanksgiving | 1. For life\n2. For God's benefits (Psalm 103:1-5)\n3. For the cross";
             lowerHeadingBox.Text = "TESTIMONIES";
+            while (order.Items.Count < 14) order.Items.Add(new[] { "Test item " + order.Items.Count, "" });     // not saved
             if (Bible.Ready)
             {
                 bibleQuery.Text = "love one another";
@@ -108,6 +110,29 @@ namespace MultiCam
                 if (kjv != null && bibleResults.Count > 0) OpenPassage(kjv, bibleResults[0]);
             }
             SetTab((Tab)page);
+        }
+
+        /// <summary>For the automatic test: the first list on the open page scrolls with the wheel and with its scroll bar.</summary>
+        public string ScrollSelfCheck(Size size)
+        {
+            using (var image = new Bitmap(size.Width, size.Height))
+            using (var g = Graphics.FromImage(image))
+            {
+                Render(g, size);
+                if (scrollers.Count == 0) return "no list on this page";
+                var list = scrollers[0];
+                if (list.Max <= 0) return "the list is short, so there is nothing to scroll";
+                if (list.State.Value != 0) return "the list did not start at the top";
+                ScrollAt(new Point(list.Area.X + 20, list.Area.Y + 20), -120);
+                if (list.State.Value != list.Step) return "the wheel did not scroll the list";
+                ScrollAt(new Point(list.Area.X + 20, list.Area.Y + 20), 120);
+                Render(g, size);
+                var bar = hits.FindLast(h => h.DragPoint != null);
+                if (bar == null) return "there is no scroll bar";
+                bar.DragPoint(new Point(bar.Area.X + 8, list.Area.Bottom));
+                if (list.State.Value != list.Max) return "dragging the scroll bar to the bottom reached " + list.State.Value + " of " + list.Max;
+                return null;
+            }
         }
 
         bool TypingInGraphicsBox { get { return boxes.Exists(b => b.Visible && b.Focused); } }
@@ -130,6 +155,7 @@ namespace MultiCam
                 box.AcceptsReturn = true;
                 box.WordWrap = true;
             }
+            box.MouseWheel += BoxWheel;
             Controls.Add(box);
             boxes.Add(box);
             return box;
@@ -155,16 +181,40 @@ namespace MultiCam
             usedBoxes.Add(box);
         }
 
-        protected override void OnMouseWheel(MouseEventArgs e)
+        int wheelRemainder;
+
+        /// <summary>Scrolls the list under the pointer. False if the pointer is not over a list.</summary>
+        bool ScrollAt(Point at, int delta)
         {
-            var area = scrollers.Find(s => s.Area.Contains(e.Location));
-            if (area != null)
+            var area = scrollers.Find(s => s.Area.Contains(at));
+            if (area == null) return false;
+            wheelRemainder += delta;
+            int notches = wheelRemainder / 120;
+            wheelRemainder -= notches * 120;
+            if (notches != 0)
             {
-                int direction = e.Delta > 0 ? -1 : 1;
-                area.State.Value = Settings.Clamp(area.State.Value + direction * area.Step, 0, area.Max);
+                area.State.Value = Settings.Clamp(area.State.Value - notches * area.Step, 0, area.Max);
                 Invalidate();
             }
-            base.OnMouseWheel(e);
+            return true;
+        }
+
+        protected override void OnMouseWheel(MouseEventArgs e)
+        {
+            if (!ScrollAt(e.Location, e.Delta)) base.OnMouseWheel(e);
+        }
+
+        /// <summary>The wheel goes to the text box that has the focus, so pass it on to the list under the pointer.</summary>
+        void BoxWheel(object sender, MouseEventArgs e)
+        {
+            var box = (TextBox)sender;
+            Point at = PointToClient(Cursor.Position);
+            if (box.Bounds.Contains(at)) return;          // over the box itself: it scrolls its own text
+            if (ScrollAt(at, e.Delta))
+            {
+                var handled = e as HandledMouseEventArgs;
+                if (handled != null) handled.Handled = true;
+            }
         }
 
         // ---------------------------------------------------------------- shared pieces
@@ -211,15 +261,32 @@ namespace MultiCam
             y += 36;
         }
 
-        /// <summary>A scrolling list of rows. Clicking a row calls click with its number.</summary>
-        void DrawRows(Graphics g, Rectangle area, List<string> rows, int selected, ScrollState scroll, Action<int> click)
+        /// <summary>A scroll bar on the right edge of a list. Drag the handle, or click the strip to jump there.</summary>
+        void ScrollBar(Graphics g, Rectangle area, ScrollState state, int max, int handleHeight)
+        {
+            if (max <= 0) return;
+            var strip = new Rectangle(area.Right - 16, area.Y, 16, area.Height);
+            Fill(g, new Rectangle(strip.X + 4, strip.Y, 8, strip.Height), 4, Color.FromArgb(26, 30, 42));
+            int travel = Math.Max(1, strip.Height - handleHeight);
+            int handleY = strip.Y + travel * state.Value / max;
+            var handle = new Rectangle(strip.X + 2, handleY, 12, handleHeight);
+            Fill(g, handle, 6, handle.Contains(mouse) ? Theme.Accent : Color.FromArgb(120, 130, 160));
+            hits.Add(new Hit
+            {
+                Area = Rectangle.Inflate(strip, 4, 0),
+                DragPoint = p => { state.Value = Settings.Clamp((p.Y - strip.Y - handleHeight / 2) * max / travel, 0, max); }
+            });
+        }
+
+        /// <summary>A scrolling list of rows. Clicking a row calls click with its number; right-clicking calls right.</summary>
+        void DrawRows(Graphics g, Rectangle area, List<string> rows, int selected, ScrollState scroll, Action<int> click, Action<int, Point> right = null)
         {
             const int rowHeight = 34, gap = 4;
             int step = rowHeight + gap;
             int visible = Math.Max(1, (area.Height + gap) / step);
             int maxScroll = Math.Max(0, rows.Count - visible);
             scroll.Value = Settings.Clamp(scroll.Value, 0, maxScroll);
-            int rightPad = maxScroll > 0 ? 14 : 0;
+            int rightPad = maxScroll > 0 ? 22 : 0;
             for (int n = 0; n < visible && scroll.Value + n < rows.Count; n++)
             {
                 int i = scroll.Value + n;
@@ -228,15 +295,11 @@ namespace MultiCam
                 Fill(g, r, 6, chosen ? Theme.Accent : r.Contains(mouse) ? Theme.PanelHover : Theme.Chip);
                 DrawText(g, rows[i], normal, chosen ? Color.White : Theme.Text, new Rectangle(r.X + 10, r.Y, r.Width - 20, r.Height), StringAlignment.Near);
                 int index = i;
-                hits.Add(new Hit { Area = r, Click = () => click(index) });
+                var hit = new Hit { Area = r, Click = () => click(index) };
+                if (right != null) hit.Right = pt => right(index, pt);
+                hits.Add(hit);
             }
-            if (maxScroll > 0)
-            {
-                int trackHeight = area.Height;
-                int thumbHeight = Math.Max(24, trackHeight * visible / rows.Count);
-                int thumbY = area.Y + (trackHeight - thumbHeight) * scroll.Value / maxScroll;
-                Fill(g, new Rectangle(area.Right - 6, thumbY, 6, thumbHeight), 3, Theme.Line);
-            }
+            ScrollBar(g, area, scroll, maxScroll, Math.Max(30, area.Height * visible / Math.Max(1, rows.Count)));
             scrollers.Add(new Scroller { Area = area, State = scroll, Max = maxScroll, Step = 1 });
         }
 
@@ -488,15 +551,12 @@ namespace MultiCam
             DrawText(g, Shorten(status, 70), small, onNow ? Theme.Good : Theme.Muted, new Rectangle(body.X, y, body.Width, 20), StringAlignment.Near);
             y += 30;
 
-            Section(g, body, ref y, "ORDER OF SERVICE   (click to show it, right-click to remove)");
-            flow = new Flow(body.X, y, body.Width);
-            foreach (var item in order.Items.ToArray())
-            {
-                var chosen = item;
-                string text = item[1].Length > 0 ? item[0] + " - " + item[1] : item[0];
-                Chip(g, flow, Shorten(text, 30), false, true, () => ShowOrderItem(chosen), pt => OrderMenu(chosen, pt));
-            }
-            Chip(g, flow, "+ Add typed text to the list", false, typed, AddOrderItem, null);
+            Section(g, body, ref y, "ORDER OF SERVICE   (right-click to edit)");
+            ActionButton(g, new Rectangle(body.Right - 170, y - 26, 170, 24), "+ Add typed text to list", Theme.Chip, AddOrderItem, typed);
+            var listArea = new Rectangle(body.X, y, body.Width, Math.Max(40, body.Bottom - y));
+            var items = new List<string>();
+            foreach (var item in order.Items) items.Add(item[1].Length > 0 ? item[0] + "  -  " + item[1] : item[0]);
+            DrawRows(g, listArea, items, -1, orderScroll, n => ShowOrderItem(order.Items[n]), (n, pt) => OrderMenu(order.Items[n], pt));
         }
 
         void ShowTypedLower()
@@ -733,7 +793,7 @@ namespace MultiCam
         void DrawPassage(Graphics g, Rectangle area, BibleVersion version)
         {
             Fill(g, area, 8, Color.FromArgb(10, 12, 18));
-            var inner = Rectangle.Inflate(area, -10, -6);
+            var inner = new Rectangle(area.X + 10, area.Y + 6, area.Width - 36, area.Height - 12);
             int numberWidth = 34;
             int textWidth = inner.Width - numberWidth - 12;
 
@@ -780,12 +840,7 @@ namespace MultiCam
             }
             g.Clip = oldClip;
             scrollers.Add(new Scroller { Area = area, State = passageScroll, Max = max, Step = 60 });
-            if (max > 0)
-            {
-                int thumbHeight = Math.Max(24, inner.Height * inner.Height / (int)total);
-                int thumbY = inner.Y + (inner.Height - thumbHeight) * passageScroll.Value / max;
-                Fill(g, new Rectangle(area.Right - 8, thumbY, 5, thumbHeight), 2, Theme.Line);
-            }
+            ScrollBar(g, area, passageScroll, max, Math.Max(30, inner.Height * inner.Height / Math.Max(1, (int)total)));
         }
 
         void ChooseBible(string code)

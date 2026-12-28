@@ -174,6 +174,13 @@ namespace MultiCam
                         string[] pages = { "messages", "picture", "record", "logo", "lyrics", "lower", "sermon", "bible" };
                         for (int i = 3; i < pages.Length; i++)
                             Screenshot(studio, settings, recorder, Path.Combine(folder, "page-" + pages[i] + ".png"), i);
+                        foreach (int page in new[] { 5, 7 })
+                            using (var canvas = new Canvas(studio, settings, recorder) { Size = new Size(1366, 728) })
+                            {
+                                canvas.ShowPageForTest(page);
+                                string problem = canvas.ScrollSelfCheck(new Size(1366, 728));
+                                Check(log, problem == null, "lists scroll on page " + pages[page] + (problem == null ? "" : ": " + problem));
+                            }
                         layers.Logos.Remove(logoName);
                         settings.LogoName = "";
                         layers.LogoChanged();
