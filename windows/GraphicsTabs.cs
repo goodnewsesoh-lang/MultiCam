@@ -127,7 +127,7 @@ namespace MultiCam
                 if (list.State.Value != list.Step) return "the wheel did not scroll the list";
                 ScrollAt(new Point(list.Area.X + 20, list.Area.Y + 20), 120);
                 Render(g, size);
-                var bar = hits.FindLast(h => h.DragPoint != null);
+                var bar = hits.Find(h => h.DragPoint != null);
                 if (bar == null) return "there is no scroll bar";
                 bar.DragPoint(new Point(bar.Area.X + 8, list.Area.Bottom));
                 if (list.State.Value != list.Max) return "dragging the scroll bar to the bottom reached " + list.State.Value + " of " + list.Max;
