@@ -90,7 +90,7 @@ namespace MultiCam
             slideCurrent = -1;
         }
 
-        void ShowSlide(int index)
+        void ShowPictureSlide(int index)
         {
             var names = slides.Names();
             if (index < 0 || index >= names.Count) return;
@@ -103,7 +103,7 @@ namespace MultiCam
             var names = slides.Names();
             if (names.Count == 0) return false;
             int next = slideCurrent < 0 ? (direction > 0 ? 0 : names.Count - 1) : Settings.Clamp(slideCurrent + direction, 0, names.Count - 1);
-            ShowSlide(next);
+            ShowPictureSlide(next);
             return true;
         }
 
@@ -156,7 +156,7 @@ namespace MultiCam
             if (names.Count == 0)
                 Paragraph(g, "No pictures yet. Add flyers or announcements made as pictures.", small, Theme.Muted, listArea);
             else
-                DrawRows(g, listArea, names, onNow ? slideCurrent : -1, slideScroll, n => ShowSlide(n), (n, pt) => SlideMenu(names[n], pt));
+                DrawRows(g, listArea, names, onNow ? slideCurrent : -1, slideScroll, n => ShowPictureSlide(n), (n, pt) => SlideMenu(names[n], pt));
         }
 
         void SlideMenu(string name, Point at)
