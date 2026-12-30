@@ -179,6 +179,7 @@ jobs:
           mkdir release
           cp "$(ls apk/*.apk | head -n 1)" release/MultiCam-Camera.apk
           cp win/MultiCam.exe release/MultiCam.exe
+          (cd win && zip -r ../release/MultiCam-Windows-Complete.zip .)
           ls -l release
           gh release delete latest --yes --cleanup-tag || true
-          gh release create latest release/MultiCam-Camera.apk release/MultiCam.exe --target "$GITHUB_SHA" --title "MultiCam - latest" --notes "Phone app: MultiCam-Camera.apk. Laptop: MultiCam.exe. Update both together. Built from commit ${GITHUB_SHA::7}."
+          gh release create latest release/MultiCam-Camera.apk release/MultiCam.exe release/MultiCam-Windows-Complete.zip --target "$GITHUB_SHA" --title "MultiCam - latest" --notes "Phone app: MultiCam-Camera.apk. Laptop: MultiCam.exe, or MultiCam-Windows-Complete.zip with every laptop file. Update both together. Built from commit ${GITHUB_SHA::7}."
