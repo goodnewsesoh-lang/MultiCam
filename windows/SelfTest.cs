@@ -230,7 +230,7 @@ namespace MultiCam
                         Check(log, Wait(() => CountYellow(studio, 100, 120, 540, 260) > 60, 5), "announcement heading can have its own colour, italic and underline");
                         settings.AnnounceColor = 0x141C38; settings.AnnounceHeadColor = -1; settings.AnnounceHeadItalic = false; settings.AnnounceHeadUnderline = false;
                         layers.HideSlide();
-                        Check(log, Wait(() => !layers.SlideVisible, 3), "announcement hidden again");
+                        Check(log, Wait(() => !layers.SlideVisible && !IsMagenta(studio.SampleOutput(32, 452)), 5), "announcement hidden again");
 
                         // ----- bar colour, animation and middle position
                         settings.BarColor = 0xFF00FF; settings.BarOpacity = 100; settings.AnimStyle = 1; settings.AnimMs = 1500;
