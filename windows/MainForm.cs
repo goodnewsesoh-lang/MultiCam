@@ -139,7 +139,7 @@ namespace MultiCam
     /// <summary>The whole screen is drawn here: header, program monitor, multiview, side panel and buttons.</summary>
     public partial class Canvas : Control
     {
-        enum Tab { Messages, Picture, Record, Logo, Lyrics, Lower, Sermon, Bible }
+        enum Tab { Messages, Picture, Record, Logo, Lyrics, Lower, Sermon, Bible, Timer, Slides }
 
         class Hit
         {
@@ -303,6 +303,8 @@ namespace MultiCam
             menu.Items.Add("Put on air", null, delegate { studio.Select(phone); });
             var snap = menu.Items.Add("Snapshot this camera", null, delegate { TakeSnapshot(phone); });
             snap.Enabled = phone.HasFrame;
+            var photo = menu.Items.Add("Take a photo on this phone", null, delegate { studio.TakePhotoOn(phone); });
+            photo.Enabled = phone.Link != null && phone.Link.Version >= 3;
             menu.Items.Add("Send a message", null, delegate { sendSlot = phone.Slot; SetTab(Tab.Messages); FocusInput(); });
             menu.Items.Add("Adjust picture", null, delegate { pictureSlot = phone.Slot; SetTab(Tab.Picture); });
             var remove = menu.Items.Add("Remove from list", null, delegate { studio.Remove(phone); });
@@ -549,6 +551,7 @@ namespace MultiCam
                     DrawText(g, "Reconnecting...", bold, Theme.Warn, picture, StringAlignment.Center);
                 }
 
+                if (phone.Online) DrawStatus(g, phone, picture);
                 var badge = new Rectangle(tile.X + 10, tile.Y + 10, 34, 34);
                 Fill(g, badge, 7, onAir ? Theme.Live : Color.FromArgb(200, 14, 16, 22));
                 DrawText(g, phone.Slot.ToString(), number, Color.White, badge, StringAlignment.Center);
@@ -567,24 +570,53 @@ namespace MultiCam
             }
         }
 
+        /// <summary>Battery and Wi-Fi of the phone, small, in the top right corner of its picture.</summary>
+        void DrawStatus(Graphics g, Phone phone, Rectangle picture)
+        {
+            int battery = phone.Battery, bars = phone.WifiBars;
+            if (battery > 100 && bars > 4) return;
+            bool charging = phone.Charging;
+            Color batteryColor = charging ? Theme.Good : battery <= 10 ? Theme.Live : battery <= 20 ? Theme.Warn : Color.White;
+            Color wifiColor = bars <= 1 ? (bars == 0 ? Theme.Live : Theme.Warn) : Color.White;
+            string text = battery <= 100 ? (charging ? "+" : "") + battery + "%" : "";
+            int width = (text.Length > 0 ? 50 : 0) + (bars <= 4 ? 30 : 0) + 12;
+            var box = new Rectangle(picture.Right - width - 6, picture.Y + 6, width, 24);
+            Fill(g, box, 6, Color.FromArgb(190, 14, 16, 22));
+            int x = box.X + 6;
+            if (text.Length > 0)
+            {
+                DrawText(g, text, smallBold, batteryColor, new Rectangle(x, box.Y, 50, box.Height), StringAlignment.Center);
+                x += 50;
+            }
+            if (bars <= 4)
+                for (int i = 0; i < 4; i++)
+                {
+                    int h = 5 + i * 4;
+                    using (var brush = new SolidBrush(i < bars ? wifiColor : Color.FromArgb(90, 255, 255, 255)))
+                        g.FillRectangle(brush, x + i * 7, box.Bottom - 5 - h, 5, h);
+                }
+        }
+
         // ---------------------------------------------------------------- side panel
 
         void DrawPanel(Graphics g, Rectangle area, List<Phone> phones)
         {
             Fill(g, area, 10, Theme.Panel);
 
-            // tabs, two rows of four
-            string[] names = { "Messages", "Picture", "Record", "Logo", "Lyrics", "Lower third", "Sermon", "Bible" };
-            int tabWidth = area.Width / 4;
+            // tabs, two rows of five
+            string[] names = { "Messages", "Picture", "Record", "Logo", "Lyrics", "Lower", "Sermon", "Bible", "Timer", "Slides" };
+            int tabWidth = area.Width / 5;
             for (int i = 0; i < names.Length; i++)
             {
-                var box = new Rectangle(area.X + (i % 4) * tabWidth, area.Y + (i / 4) * 32, tabWidth, 32);
+                var box = new Rectangle(area.X + (i % 5) * tabWidth, area.Y + (i / 5) * 32, tabWidth, 32);
                 bool active = (int)tab == i;
                 DrawText(g, names[i], bold, active ? Theme.Text : Theme.Muted, box, StringAlignment.Center);
                 if (active) using (var brush = new SolidBrush(Theme.Accent)) g.FillRectangle(brush, box.X + 14, box.Bottom - 3, box.Width - 28, 3);
                 if (i == 2 && recorder.Running) Dot(g, box.X + 10, box.Y + 11, Theme.Live);
                 if (i == 4 && studio.Overlays.LyricsVisible) Dot(g, box.X + 10, box.Y + 11, Theme.Good);
                 if ((i == 5 || i == 6 || i == 7) && studio.Overlays.LowerVisible && LowerSource == i) Dot(g, box.X + 10, box.Y + 11, Theme.Good);
+                if (i == 8 && studio.Overlays.TimerVisible) Dot(g, box.X + 10, box.Y + 11, Theme.Good);
+                if (i == 9 && studio.Overlays.SlideVisible) Dot(g, box.X + 10, box.Y + 11, Theme.Good);
                 var next = (Tab)i;
                 hits.Add(new Hit { Area = box, Click = () => SetTab(next) });
             }
@@ -601,6 +633,8 @@ namespace MultiCam
             if (tab == Tab.Lower) DrawLowerTab(g, body);
             if (tab == Tab.Sermon) DrawSermonTab(g, body);
             if (tab == Tab.Bible) DrawBibleTab(g, body);
+            if (tab == Tab.Timer) DrawTimerTab(g, body);
+            if (tab == Tab.Slides) DrawSlidesTab(g, body);
             EndBoxes(messages);
         }
 
@@ -819,12 +853,25 @@ namespace MultiCam
             Chip(g, flow, "Zoom +", false, target.Can(Phone.CapZoom), () => studio.CommandPhone(commandPhone, '+'), null);
             y = flow.Bottom + 14;
 
+            if (!oldApp && link != null && link.Version >= 3 || target.Online == false)
+            {
+                DrawText(g, "CAMERAMAN'S OWN CONTROLS", smallBold, Theme.Muted, new Rectangle(body.X, y, body.Width, 18), StringAlignment.Near);
+                y += 22;
+                flow = new Flow(body.X, y, body.Width);
+                bool locked = profile.Locked;
+                Chip(g, flow, locked ? "Locked by laptop" : "Cameraman can adjust", locked, true, () => studio.SetLocked(commandPhone, !commandPhone_locked(commandPhone)), null);
+                Chip(g, flow, "Take a photo", false, link != null && link.Version >= 3, () => studio.TakePhotoOn(commandPhone), null);
+                y = flow.Bottom + 14;
+            }
+
             if (y + 40 < body.Bottom)
                 Paragraph(g, target.Online
                     ? "Settings are saved for each phone. Greyed buttons are not supported by that phone."
                     : "This camera is offline. Changes are saved and applied when it connects.",
                     small, Theme.Muted, new Rectangle(body.X, y, body.Width, 40));
         }
+
+        bool commandPhone_locked(Phone p) { return studio.Profiles.Get(p.Id).Locked; }
 
         void DrawRecord(Graphics g, Rectangle body)
         {

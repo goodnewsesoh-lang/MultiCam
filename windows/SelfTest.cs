@@ -170,8 +170,55 @@ namespace MultiCam
                         Check(log, !Bible.TryParse("love one another", out reference), "words are not a reference");
                         Check(log, kjv.Text[kjv.Find(42, 3, 16)].StartsWith("For God so loved"), "John 3:16 text");
 
+                        // ----- battery and Wi-Fi reports, the lock switch, remote photo
+                        Check(log, Wait(() => red.Battery == 42 && red.WifiBars == 2 && !red.Charging, 5), "phone battery and Wi-Fi arrive (red)");
+                        Check(log, Wait(() => green.Battery == 8 && green.Charging && green.WifiBars == 1, 5), "phone battery and Wi-Fi arrive (green)");
+                        Check(log, red.Can(Phone.CapSteady), "steady-shot ability is reported");
+                        studio.SetLocked(red, true);
+                        Check(log, Wait(() => PhoneLog(phoneLog).Contains("Red setting U 1"), 5), "lock reaches the phone");
+                        studio.SetLocked(red, false);
+                        Check(log, Wait(() => PhoneLog(phoneLog).Contains("Red setting U 0"), 5), "unlock reaches the phone");
+                        studio.TakePhotoOn(red);
+                        Check(log, Wait(() => PhoneLog(phoneLog).Contains("Red setting Q 1"), 5), "photo request reaches the phone");
+
+                        // ----- countdown timer (small, in the corner: the box is dark over the bright camera picture)
+                        layers.TimerSmall = true;
+                        Check(log, MaxChannel(studio.SampleOutput(502, 104)) > 150, "no timer before it starts");
+                        layers.TimerStart(90, "Back in");
+                        Check(log, Wait(() => MaxChannel(studio.SampleOutput(502, 104)) < 90, 5), "timer shows on the picture");
+                        Check(log, layers.TimerSeconds >= 85 && layers.TimerSeconds <= 90, "timer counts from 90 seconds (" + layers.TimerSeconds + ")");
+                        layers.TimerPause();
+                        int paused = layers.TimerSeconds;
+                        Thread.Sleep(2200);
+                        Check(log, layers.TimerSeconds == paused, "timer can be paused");
+                        layers.TimerResume();
+                        Thread.Sleep(2200);
+                        Check(log, layers.TimerSeconds < paused, "timer continues after a pause");
+                        layers.TimerHide();
+                        Check(log, Wait(() => MaxChannel(studio.SampleOutput(502, 104)) > 150, 5), "timer can be hidden");
+                        layers.TimerStart(0, "");
+                        Check(log, Wait(() => layers.TimerSeconds == 0, 3), "timer stops at zero");
+                        layers.TimerHide();
+
+                        // ----- announcement and picture slides
+                        layers.ShowAnnouncement("Welcome", "Visitors please stand");
+                        Check(log, Wait(() => MaxChannel(studio.SampleOutput(10, 470)) < 90 && layers.SlideVisible, 5), "announcement fills the screen");
+                        layers.HideSlide();
+                        Check(log, Wait(() => MaxChannel(studio.SampleOutput(10, 470)) > 150, 5), "announcement can be hidden");
+                        string slidePng = Path.Combine(folder, "test-slide.png");
+                        using (var slide = new Bitmap(100, 100))
+                        {
+                            using (var g = Graphics.FromImage(slide)) g.Clear(Color.FromArgb(255, 0, 255));
+                            slide.Save(slidePng, ImageFormat.Png);
+                        }
+                        layers.ShowSlideImage(slidePng);
+                        Check(log, Wait(() => { var c = studio.SampleOutput(320, 240); return c.R > 200 && c.B > 200 && c.G < 60; }, 5), "picture slide shows in the middle");
+                        Check(log, MaxChannel(studio.SampleOutput(5, 5)) < 20, "picture slide keeps its shape on black");
+                        layers.HideSlide();
+                        Check(log, Wait(() => !layers.SlideVisible, 3), "picture slide can be hidden");
+
                         // the new pages draw without errors
-                        string[] pages = { "messages", "picture", "record", "logo", "lyrics", "lower", "sermon", "bible" };
+                        string[] pages = { "messages", "picture", "record", "logo", "lyrics", "lower", "sermon", "bible", "timer", "slides" };
                         for (int i = 3; i < pages.Length; i++)
                             Screenshot(studio, settings, recorder, Path.Combine(folder, "page-" + pages[i] + ".png"), i);
                         foreach (int page in new[] { 5, 7 })
@@ -278,6 +325,8 @@ namespace MultiCam
         {
             return ColorOf(Rgb(studio.SampleOutput(40, 40)));
         }
+
+        static int MaxChannel(Color c) { return Math.Max(c.R, Math.Max(c.G, c.B)); }
 
         static bool IsYellow(Color c) { return c.R > 200 && c.G > 180 && c.B < 90; }
 

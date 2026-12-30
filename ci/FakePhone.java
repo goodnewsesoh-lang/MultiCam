@@ -71,8 +71,10 @@ public class FakePhone {
                 @Override public void onSetting(char key, int value) { log(name + " setting " + key + " " + value); }
             };
             me[0] = new StreamClient("fake-" + name, name, "127.0.0.1", source, listener);
-            // flags: all abilities (63); white balance modes: all five (31)
-            me[0].setCaps(new byte[] { 63, 31, 0, 0 });
+            // flags: all abilities (127); white balance modes: all five (31)
+            me[0].setCaps(new byte[] { 127, 31, 0, 0 });
+            if (name.equals("Red")) me[0].setStatus(42, false, 2);
+            else if (name.equals("Green")) me[0].setStatus(8, true, 1);
             me[0].start();
         }
         Thread.sleep(300000);

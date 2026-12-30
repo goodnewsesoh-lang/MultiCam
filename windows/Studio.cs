@@ -50,7 +50,12 @@ namespace MultiCam
         public volatile int CapFlags;
         public volatile int CapWhiteBalance;
 
-        public const int CapExposureLock = 1, CapWhiteLock = 2, CapTorch = 4, CapZoom = 8, CapBrightness = 16, CapFocusLock = 32;
+        public const int CapExposureLock = 1, CapWhiteLock = 2, CapTorch = 4, CapZoom = 8, CapBrightness = 16, CapFocusLock = 32, CapSteady = 64;
+
+        // reported by the phone every few seconds (255 = unknown)
+        public volatile int Battery = 255, WifiBars = 255;
+        public volatile bool Charging;
+        public int StatusAt;
 
         public bool Can(int flag) { return !CapsKnown || (CapFlags & flag) != 0; }
         public bool CanWhiteBalance(int mode) { return mode == 0 || !CapsKnown || (CapWhiteBalance & (1 << mode)) != 0; }
@@ -288,12 +293,29 @@ namespace MultiCam
             link.SendSetting('X', p.LockExposure ? 1 : 0);
             link.SendSetting('Y', p.LockWhite ? 1 : 0);
             link.SendSetting('F', p.LockFocus ? 1 : 0);
+            if (link.Version >= 3) link.SendSetting('U', p.Locked ? 1 : 0);
         }
 
         void Send(Phone phone, char key, int value)
         {
             var link = phone.Link;
             if (link != null && link.Version >= 2) link.SendSetting(key, value);
+        }
+
+        /// <summary>Stops the cameraman from changing zoom, focus, brightness and steady shot on his phone.</summary>
+        public void SetLocked(Phone phone, bool locked)
+        {
+            Profiles.Get(phone.Id).Locked = locked;
+            Profiles.Save();
+            var link = phone.Link;
+            if (link != null && link.Version >= 3) link.SendSetting('U', locked ? 1 : 0);
+        }
+
+        /// <summary>Asks the cameraman's phone to take a photo and keep it on the phone.</summary>
+        public void TakePhotoOn(Phone phone)
+        {
+            var link = phone.Link;
+            if (link != null && link.Version >= 3) link.SendSetting('Q', 1);
         }
 
         public void SetBrightness(Phone phone, int value, bool save, bool send = true)

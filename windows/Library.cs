@@ -194,3 +194,63 @@ namespace MultiCam
         }
     }
 }
+
+namespace MultiCam
+{
+    /// <summary>Picture slides (announcements, adverts): copies kept in the MultiCam data folder, shrunk to screen size.</summary>
+    public class SlideLibrary
+    {
+        readonly string folder;
+
+        public SlideLibrary(string folder) { this.folder = folder; }
+
+        public string Folder { get { return folder; } }
+
+        public System.Collections.Generic.List<string> Names()
+        {
+            var names = new System.Collections.Generic.List<string>();
+            try
+            {
+                if (System.IO.Directory.Exists(folder))
+                    foreach (var file in System.IO.Directory.GetFiles(folder, "*.jpg"))
+                        names.Add(System.IO.Path.GetFileNameWithoutExtension(file));
+            }
+            catch (System.Exception) { }
+            names.Sort(System.StringComparer.CurrentCultureIgnoreCase);
+            return names;
+        }
+
+        public string PathOf(string name) { return System.IO.Path.Combine(folder, name + ".jpg"); }
+
+        public string Import(string path)
+        {
+            string name = TextLibrary.Clean(System.IO.Path.GetFileNameWithoutExtension(path));
+            if (name.Length == 0) name = "Slide";
+            System.IO.Directory.CreateDirectory(folder);
+            string target = name;
+            for (int n = 2; System.IO.File.Exists(PathOf(target)); n++) target = name + " " + n;
+            using (var source = System.Drawing.Image.FromFile(path))
+            {
+                double scale = System.Math.Min(1.0, 1280.0 / System.Math.Max(source.Width, source.Height));
+                int w = System.Math.Max(1, (int)(source.Width * scale)), h = System.Math.Max(1, (int)(source.Height * scale));
+                using (var small = new System.Drawing.Bitmap(w, h))
+                {
+                    using (var g = System.Drawing.Graphics.FromImage(small))
+                    {
+                        g.InterpolationMode = System.Drawing.Drawing2D.InterpolationMode.HighQualityBicubic;
+                        g.DrawImage(source, 0, 0, w, h);
+                    }
+                    var codec = System.Array.Find(System.Drawing.Imaging.ImageCodecInfo.GetImageEncoders(), c => c.MimeType == "image/jpeg");
+                    using (var q = new System.Drawing.Imaging.EncoderParameters(1))
+                    {
+                        q.Param[0] = new System.Drawing.Imaging.EncoderParameter(System.Drawing.Imaging.Encoder.Quality, 90L);
+                        small.Save(PathOf(target), codec, q);
+                    }
+                }
+            }
+            return target;
+        }
+
+        public void Remove(string name) { try { System.IO.File.Delete(PathOf(name)); } catch (System.Exception) { } }
+    }
+}

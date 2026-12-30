@@ -12,6 +12,7 @@ namespace MultiCam
         public bool LockExposure;
         public bool LockWhite;
         public bool LockFocus;
+        public bool Locked;         // the cameraman may not change his own picture controls
 
         public static readonly string[] WhiteBalanceNames = { "Auto", "Daylight", "Cloudy", "Bulb", "Fluorescent" };
 
@@ -44,7 +45,8 @@ namespace MultiCam
                         WhiteBalance = Settings.Clamp(Settings.ToInt(p[2], 0), 0, 4),
                         LockExposure = p[3] == "1",
                         LockWhite = p[4] == "1",
-                        LockFocus = p[5] == "1"
+                        LockFocus = p[5] == "1",
+                        Locked = p.Length > 6 && p[6] == "1"
                     };
                 }
             }
@@ -76,7 +78,7 @@ namespace MultiCam
                     {
                         var p = pair.Value;
                         lines.Add(string.Join("|", new[] { pair.Key, p.Brightness.ToString(), p.WhiteBalance.ToString(),
-                            p.LockExposure ? "1" : "0", p.LockWhite ? "1" : "0", p.LockFocus ? "1" : "0" }));
+                            p.LockExposure ? "1" : "0", p.LockWhite ? "1" : "0", p.LockFocus ? "1" : "0", p.Locked ? "1" : "0" }));
                     }
                 Directory.CreateDirectory(Path.GetDirectoryName(file));
                 File.WriteAllLines(file, lines.ToArray());

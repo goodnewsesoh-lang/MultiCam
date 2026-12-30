@@ -154,3 +154,31 @@ jobs:
           name: Test-Screenshots
           path: screens/
           if-no-files-found: ignore
+
+  release:
+    name: Download page (only the APK and the laptop client)
+    needs: [android, windows]
+    if: github.ref == 'refs/heads/build-v2' || github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v5
+        with:
+          name: MultiCam-Phone-App
+          path: apk
+      - uses: actions/download-artifact@v5
+        with:
+          name: MultiCam-Windows
+          path: win
+      - name: Publish the Latest release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          mkdir release
+          cp "$(ls apk/*.apk | head -n 1)" release/MultiCam-Camera.apk
+          cp win/MultiCam.exe release/MultiCam.exe
+          ls -l release
+          gh release delete latest --yes --cleanup-tag || true
+          gh release create latest release/MultiCam-Camera.apk release/MultiCam.exe --target "$GITHUB_SHA" --title "MultiCam - latest" --notes "Phone app: MultiCam-Camera.apk. Laptop: MultiCam.exe. Update both together. Built from commit ${GITHUB_SHA::7}."

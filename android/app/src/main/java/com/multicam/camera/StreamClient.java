@@ -45,7 +45,7 @@ public class StreamClient {
         void onCommand(char command);
         /** The laptop sent a message for the cameraman. The client has already said "delivered". */
         void onMessage(int id, String text);
-        /** The laptop changed a picture setting: E brightness, W white balance, X/Y/F locks, J light. */
+        /** The laptop changed a setting: E brightness, W white balance, X/Y/F locks, J light, U cameraman locked out (1), Q take a photo. */
         void onSetting(char key, int value);
     }
 
@@ -58,6 +58,7 @@ public class StreamClient {
     private final Object outLock = new Object();
     private volatile DataOutputStream output;
     private volatile byte[] caps;
+    private volatile byte[] status;
     private volatile boolean running;
     private volatile boolean live;
     private volatile Socket socket;
@@ -102,6 +103,31 @@ public class StreamClient {
     public void setCaps(byte[] value) {
         caps = value;
         sendCaps();
+    }
+
+    /** Battery and Wi-Fi: percent (255 unknown), 1 if charging, Wi-Fi bars 0 to 4 (255 unknown). Sent to the laptop now and on every connect. */
+    public void setStatus(int battery, boolean charging, int wifiBars) {
+        status = new byte[] { (byte) battery, (byte) (charging ? 1 : 0), (byte) wifiBars };
+        sendStatus();
+    }
+
+    private void sendStatus() {
+        runWrite(new Runnable() {
+            @Override public void run() {
+                byte[] value = status;
+                DataOutputStream o = output;
+                if (value == null || o == null) return;
+                try {
+                    synchronized (outLock) {
+                        o.writeByte('D');
+                        o.write(value, 0, 3);
+                        o.flush();
+                    }
+                } catch (IOException e) {
+                    closeQuietly();
+                }
+            }
+        });
     }
 
     private void sendCaps() {
@@ -207,7 +233,7 @@ public class StreamClient {
         s.setSoTimeout(8000);
         DataOutputStream out = new DataOutputStream(new BufferedOutputStream(s.getOutputStream(), 65536));
         out.writeBytes("MCAM");
-        out.writeByte(2);
+        out.writeByte(3);
         writeText(out, id);
         writeText(out, name);
         out.flush();
@@ -221,6 +247,7 @@ public class StreamClient {
         reader.start();
         listener.onConnected(host);
         sendCaps();
+        sendStatus();
 
         long lastPicture = 0;
         long lastWrite = System.currentTimeMillis();

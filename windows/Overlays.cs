@@ -40,6 +40,20 @@ namespace MultiCam
         Bitmap textLayer;
         bool textDirty = true;
 
+        // countdown timer
+        bool timerOn, timerRunning;
+        public bool TimerSmall;
+        DateTime timerEnd;
+        double timerLeft;                 // seconds, while paused
+        string timerLabel = "";
+        Bitmap timerLayer;
+        string timerShown = "";
+        int timerX, timerY;
+
+        // slide (a picture or an announcement, filling the whole frame)
+        Bitmap slideLayer;
+        string slideName = "";
+
         public Overlays(int width, int height, Settings settings)
         {
             this.width = width;
@@ -56,6 +70,158 @@ namespace MultiCam
         public string LowerHeading { get { lock (gate) return lowerHeading; } }
         public string LowerBody { get { lock (gate) return lowerBody; } }
         public int LowerKind { get { lock (gate) return lowerKind; } }
+
+        public bool TimerVisible { get { lock (gate) return timerOn; } }
+        public bool TimerRunning { get { lock (gate) return timerOn && timerRunning; } }
+        public int TimerSeconds { get { lock (gate) return TimerLeftLocked(); } }
+        public bool SlideVisible { get { lock (gate) return slideLayer != null; } }
+        public string SlideName { get { lock (gate) return slideName; } }
+
+        int TimerLeftLocked()
+        {
+            double left = timerRunning ? (timerEnd - DateTime.UtcNow).TotalSeconds : timerLeft;
+            return Math.Max(0, (int)Math.Ceiling(left - 0.001));
+        }
+
+        /// <summary>Starts a countdown and shows it on the picture.</summary>
+        public void TimerStart(int seconds, string label)
+        {
+            lock (gate)
+            {
+                timerLabel = label ?? "";
+                timerLeft = Math.Max(0, seconds);
+                timerEnd = DateTime.UtcNow.AddSeconds(timerLeft);
+                timerRunning = true;
+                timerOn = true;
+                timerShown = "\u0001";
+            }
+        }
+
+        public void TimerPause()
+        {
+            lock (gate)
+            {
+                if (!timerRunning) return;
+                timerLeft = Math.Max(0, (timerEnd - DateTime.UtcNow).TotalSeconds);
+                timerRunning = false;
+            }
+        }
+
+        public void TimerResume()
+        {
+            lock (gate)
+            {
+                if (timerRunning || !timerOn) return;
+                timerEnd = DateTime.UtcNow.AddSeconds(timerLeft);
+                timerRunning = true;
+            }
+        }
+
+        /// <summary>Takes the timer off the picture.</summary>
+        public void TimerHide() { lock (gate) { timerOn = false; timerRunning = false; } }
+
+        public void TimerLook() { lock (gate) timerShown = "\u0001"; }
+
+        /// <summary>Shows a picture file full frame (kept in proportion on a black background).</summary>
+        public void ShowSlideImage(string path)
+        {
+            using (var source = new Bitmap(path))
+            {
+                var layer = new Bitmap(width, height, PixelFormat.Format32bppPArgb);
+                using (var g = Graphics.FromImage(layer))
+                {
+                    g.Clear(Color.Black);
+                    g.InterpolationMode = InterpolationMode.HighQualityBicubic;
+                    double scale = Math.Min((double)width / source.Width, (double)height / source.Height);
+                    int w = (int)(source.Width * scale), h = (int)(source.Height * scale);
+                    g.DrawImage(source, (width - w) / 2, (height - h) / 2, w, h);
+                }
+                SetSlide(layer, System.IO.Path.GetFileNameWithoutExtension(path));
+            }
+        }
+
+        /// <summary>Shows a plain announcement: a heading and some words on a dark background.</summary>
+        public void ShowAnnouncement(string heading, string text)
+        {
+            var layer = new Bitmap(width, height, PixelFormat.Format32bppPArgb);
+            Color accent = AccentColors[Math.Max(0, Math.Min(AccentColors.Length - 1, settings.AccentIndex))];
+            using (var g = Graphics.FromImage(layer))
+            {
+                g.TextRenderingHint = TextRenderingHint.AntiAliasGridFit;
+                using (var brush = new LinearGradientBrush(new Rectangle(0, 0, width, height), Color.FromArgb(10, 16, 34), Color.FromArgb(28, 40, 76), 90f))
+                    g.FillRectangle(brush, 0, 0, width, height);
+                float s = height / 480f;
+                float margin = 50 * s;
+                var frame = new RectangleF(margin, margin, width - 2 * margin, height - 2 * margin);
+                using (var format = new StringFormat { Alignment = StringAlignment.Center, LineAlignment = StringAlignment.Center })
+                {
+                    heading = (heading ?? "").Trim();
+                    text = (text ?? "").Trim();
+                    float headSize = heading.Length > 0 ? 44 * s : 0;
+                    float headHeight = 0;
+                    if (heading.Length > 0)
+                    {
+                        while (true)
+                        {
+                            using (var font = new Font("Segoe UI", headSize, FontStyle.Bold, GraphicsUnit.Pixel))
+                            {
+                                var m = g.MeasureString(heading, font, (int)frame.Width, format);
+                                if (m.Height <= frame.Height * 0.3f || headSize < 16 * s) { headHeight = m.Height; break; }
+                            }
+                            headSize -= 2 * s;
+                        }
+                    }
+                    float gap = heading.Length > 0 && text.Length > 0 ? 24 * s : 0;
+                    float bodySize = 34 * s, bodyHeight = 0;
+                    if (text.Length > 0)
+                    {
+                        float room = frame.Height - headHeight - gap;
+                        while (true)
+                        {
+                            using (var font = new Font("Segoe UI", bodySize, FontStyle.Regular, GraphicsUnit.Pixel))
+                            {
+                                var m = g.MeasureString(text, font, (int)frame.Width, format);
+                                if (m.Height <= room || bodySize < 12 * s) { bodyHeight = Math.Min(m.Height, room); break; }
+                            }
+                            bodySize -= 2 * s;
+                        }
+                    }
+                    float top = frame.Y + (frame.Height - headHeight - gap - bodyHeight) / 2;
+                    if (heading.Length > 0)
+                    {
+                        using (var font = new Font("Segoe UI", headSize, FontStyle.Bold, GraphicsUnit.Pixel))
+                        using (var brush = new SolidBrush(accent))
+                            g.DrawString(heading, font, brush, new RectangleF(frame.X, top, frame.Width, headHeight), format);
+                        using (var brush = new SolidBrush(accent))
+                            g.FillRectangle(brush, width / 2f - 40 * s, top + headHeight + gap / 2 - 2 * s, 80 * s, 4 * s);
+                    }
+                    if (text.Length > 0)
+                        using (var font = new Font("Segoe UI", bodySize, FontStyle.Regular, GraphicsUnit.Pixel))
+                            g.DrawString(text, font, Brushes.White, new RectangleF(frame.X, top + headHeight + gap, frame.Width, bodyHeight + 2), format);
+                }
+            }
+            SetSlide(layer, heading.Length > 0 ? heading : "Announcement");
+        }
+
+        void SetSlide(Bitmap layer, string name)
+        {
+            lock (gate)
+            {
+                if (slideLayer != null) slideLayer.Dispose();
+                slideLayer = layer;
+                slideName = name;
+            }
+        }
+
+        public void HideSlide()
+        {
+            lock (gate)
+            {
+                if (slideLayer != null) slideLayer.Dispose();
+                slideLayer = null;
+                slideName = "";
+            }
+        }
 
         public void ShowLyrics(string text)
         {
@@ -119,16 +285,70 @@ namespace MultiCam
         {
             lock (gate)
             {
+                if (slideLayer != null && !black) g.DrawImageUnscaled(slideLayer, 0, 0);
                 if (lyricsOn || lowerOn)
                 {
                     if (textDirty) BuildText();
                     if (textLayer != null) g.DrawImageUnscaled(textLayer, 0, 0);
+                }
+                if (timerOn && !black)
+                {
+                    BuildTimer();
+                    if (timerLayer != null) g.DrawImageUnscaled(timerLayer, timerX, timerY);
                 }
                 if (!black && settings.LogoOn)
                 {
                     if (logoDirty) BuildLogo();
                     if (logoDraw != null) g.DrawImageUnscaled(logoDraw, logoX, logoY);
                 }
+            }
+        }
+
+        void BuildTimer()
+        {
+            int left = TimerLeftLocked();
+            string digits = left >= 3600 ? string.Format("{0}:{1:00}:{2:00}", left / 3600, left / 60 % 60, left % 60)
+                                         : string.Format("{0:00}:{1:00}", left / 60, left % 60);
+            string key = digits + "|" + timerLabel + "|" + TimerSmall + "|" + settings.AccentIndex;
+            if (key == timerShown) return;
+            timerShown = key;
+            float s = height / 480f;
+            float digitSize = (TimerSmall ? 40 : 110) * s, labelSize = (TimerSmall ? 15 : 30) * s;
+            Color accent = AccentColors[Math.Max(0, Math.Min(AccentColors.Length - 1, settings.AccentIndex))];
+            using (var scratch = new Bitmap(1, 1))
+            using (var m = Graphics.FromImage(scratch))
+            using (var digitFont = new Font("Segoe UI", digitSize, FontStyle.Bold, GraphicsUnit.Pixel))
+            using (var labelFont = new Font("Segoe UI", labelSize, FontStyle.Regular, GraphicsUnit.Pixel))
+            {
+                m.TextRenderingHint = TextRenderingHint.AntiAliasGridFit;
+                var d = m.MeasureString(digits, digitFont);
+                var l = timerLabel.Length > 0 ? m.MeasureString(timerLabel, labelFont) : SizeF.Empty;
+                float pad = (TimerSmall ? 10 : 28) * s;
+                int w = (int)(Math.Min(width - 20, Math.Max(d.Width, l.Width) + 2 * pad));
+                int h = (int)(d.Height + l.Height + 2 * pad - 8 * s);
+                if (timerLayer != null && (timerLayer.Width != w || timerLayer.Height != h)) { timerLayer.Dispose(); timerLayer = null; }
+                if (timerLayer == null) timerLayer = new Bitmap(w, h, PixelFormat.Format32bppPArgb);
+                using (var g = Graphics.FromImage(timerLayer))
+                using (var format = new StringFormat { Alignment = StringAlignment.Center })
+                {
+                    g.Clear(Color.Transparent);
+                    g.SmoothingMode = SmoothingMode.AntiAlias;
+                    g.TextRenderingHint = TextRenderingHint.AntiAliasGridFit;
+                    using (var brush = new SolidBrush(Color.FromArgb(200, 8, 12, 24)))
+                        g.FillRectangle(brush, 0, 0, w, h);
+                    using (var brush = new SolidBrush(accent))
+                        g.FillRectangle(brush, 0, 0, w, Math.Max(3, (int)(5 * s)));
+                    float y = pad - 4 * s;
+                    if (timerLabel.Length > 0)
+                    {
+                        g.DrawString(timerLabel, labelFont, Brushes.White, new RectangleF(0, y, w, l.Height), format);
+                        y += l.Height - 4 * s;
+                    }
+                    using (var brush = new SolidBrush(left == 0 ? Color.FromArgb(255, 120, 120) : Color.White))
+                        g.DrawString(digits, digitFont, brush, new RectangleF(0, y, w, d.Height), format);
+                }
+                if (TimerSmall) { timerX = width - w - (int)(22 * s); timerY = (int)(22 * s); }
+                else { timerX = (width - w) / 2; timerY = (height - h) / 2; }
             }
         }
 
@@ -295,6 +515,8 @@ namespace MultiCam
             {
                 if (logoSource != null) logoSource.Dispose();
                 if (logoDraw != null) logoDraw.Dispose();
+                if (timerLayer != null) timerLayer.Dispose();
+                if (slideLayer != null) slideLayer.Dispose();
                 if (textLayer != null) textLayer.Dispose();
                 logoSource = null; logoDraw = null; textLayer = null;
             }

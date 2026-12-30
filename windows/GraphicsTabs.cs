@@ -76,6 +76,7 @@ namespace MultiCam
             sermonTitle = MakeBox(false, 60);
             sermonText = MakeBox(true, 20000);
             bibleQuery = MakeBox(false, 120);
+            InitScreenTabs();
             bibleQuery.KeyDown += delegate (object sender, KeyEventArgs e)
             {
                 if (e.KeyCode == Keys.Enter) { e.SuppressKeyPress = true; DoBibleSearch(); }
@@ -323,6 +324,7 @@ namespace MultiCam
         {
             if (tab == Tab.Lyrics) return StepLyrics(direction);
             if (tab == Tab.Sermon) return StepSermon(direction);
+            if (tab == Tab.Slides) return StepSlides(direction);
             return false;
         }
 

@@ -1,6 +1,7 @@
 package com.multicam.camera;
 
 import android.graphics.ImageFormat;
+import android.graphics.Matrix;
 import android.graphics.Rect;
 import android.graphics.YuvImage;
 import android.hardware.Camera;
@@ -20,6 +21,14 @@ public class CameraSource implements StreamClient.Source, Camera.PreviewCallback
     public interface Listener {
         void onCameraReady(int width, int height);
         void onCameraError(String message);
+        /** The tap-to-focus lock was set (true) or released (false). */
+        void onFocusLocked(boolean locked, boolean success);
+    }
+
+    /** A finished photo. A full photo carries its own turning; a quick one needs quarterTurns applied. */
+    public interface PhotoListener {
+        void onPhoto(byte[] jpeg, int quarterTurns, boolean full);
+        void onPhotoError(String message);
     }
 
     private final HandlerThread thread = new HandlerThread("camera");
@@ -35,7 +44,17 @@ public class CameraSource implements StreamClient.Source, Camera.PreviewCallback
     private boolean wantExposureLock;
     private boolean wantWhiteLock;
     private boolean wantFocusLock;
+    private boolean wantSteady = true;
+    private boolean tapFocused;
+    private boolean photoBusy;
+    private int previewBytes;
+    private int sentDegrees;
+    private volatile int shownDegrees;
     private volatile byte[] caps = new byte[4];
+    private volatile PhotoListener quickListener;
+    private final Object zoomLock = new Object();
+    private float zoomAccum = 1f;
+    private boolean zoomPosted;
 
     // shared with the stream thread, guarded by "lock"
     private final Object lock = new Object();
@@ -94,6 +113,8 @@ public class CameraSource implements StreamClient.Source, Camera.PreviewCallback
             front = info.facing == Camera.CameraInfo.CAMERA_FACING_FRONT;
             sensorOrientation = info.orientation;
             camera = Camera.open(chosen);
+            tapFocused = false;
+            photoBusy = false;
 
             Camera.Parameters p = camera.getParameters();
             Camera.Size size = pickSize(p.getSupportedPreviewSizes(), hd ? 960 : 640, hd ? 720 : 480);
@@ -111,6 +132,14 @@ public class CameraSource implements StreamClient.Source, Camera.PreviewCallback
                 applyWanted(wanted);
                 camera.setParameters(wanted);
             } catch (Exception ignored) { }
+            try {
+                // photos: the biggest size with the same shape as the picture on the screen, with high quality
+                Camera.Parameters photo = camera.getParameters();
+                Camera.Size picture = pickPicture(photo.getSupportedPictureSizes(), size.width, size.height);
+                if (picture != null) photo.setPictureSize(picture.width, picture.height);
+                photo.setJpegQuality(95);
+                camera.setParameters(photo);
+            } catch (Exception ignored) { }
             synchronized (lock) {
                 width = size.width;
                 height = size.height;
@@ -119,6 +148,7 @@ public class CameraSource implements StreamClient.Source, Camera.PreviewCallback
             applyRotation();
             camera.setPreviewDisplay(holder);
             int bytes = size.width * size.height * 3 / 2;
+            previewBytes = bytes;
             camera.addCallbackBuffer(new byte[bytes]);
             camera.addCallbackBuffer(new byte[bytes]);
             camera.setPreviewCallbackWithBuffer(this);
@@ -146,6 +176,27 @@ public class CameraSource implements StreamClient.Source, Camera.PreviewCallback
         return best;
     }
 
+    /** The biggest picture (up to 12 megapixels) that has the same shape as the live picture. */
+    private static Camera.Size pickPicture(List<Camera.Size> sizes, int previewW, int previewH) {
+        if (sizes == null || sizes.isEmpty()) return null;
+        double shape = (double) previewW / previewH;
+        Camera.Size best = null;
+        for (Camera.Size s : sizes) {
+            long area = (long) s.width * s.height;
+            if (area > 12500000L) continue;
+            if (Math.abs((double) s.width / s.height - shape) > 0.03) continue;
+            if (best == null || area > (long) best.width * best.height) best = s;
+        }
+        if (best == null) {
+            for (Camera.Size s : sizes) {
+                long area = (long) s.width * s.height;
+                if (area > 12500000L) continue;
+                if (best == null || area > (long) best.width * best.height) best = s;
+            }
+        }
+        return best;
+    }
+
     public void setDisplayDegrees(final int degrees) {
         if (degrees == displayDegrees) return;
         displayDegrees = degrees;
@@ -168,6 +219,8 @@ public class CameraSource implements StreamClient.Source, Camera.PreviewCallback
             shown = sent;
         }
         camera.setDisplayOrientation(shown);
+        shownDegrees = shown;
+        sentDegrees = sent;
         synchronized (lock) { turns = sent / 90; }
     }
 
@@ -185,6 +238,197 @@ public class CameraSource implements StreamClient.Source, Camera.PreviewCallback
                 } catch (Exception ignored) { }
             }
         });
+    }
+
+    /** Pinch zoom: factor above 1 zooms in. Many pinch events are combined into one change. */
+    public void zoomBy(float factor) {
+        synchronized (zoomLock) {
+            zoomAccum *= factor;
+            if (zoomPosted) return;
+            zoomPosted = true;
+        }
+        handler.postDelayed(new Runnable() {
+            @Override public void run() {
+                float f;
+                synchronized (zoomLock) {
+                    f = zoomAccum;
+                    zoomAccum = 1f;
+                    zoomPosted = false;
+                }
+                try {
+                    if (camera == null) return;
+                    Camera.Parameters p = camera.getParameters();
+                    if (!p.isZoomSupported()) return;
+                    List<Integer> ratios = p.getZoomRatios();
+                    int now = p.getZoom();
+                    double target = ratios.get(now) * (double) f;
+                    int best = now;
+                    double bestGap = Double.MAX_VALUE;
+                    for (int i = 0; i < ratios.size(); i++) {
+                        double gap = Math.abs(ratios.get(i) - target);
+                        if (gap < bestGap) { bestGap = gap; best = i; }
+                    }
+                    if (best != now) {
+                        p.setZoom(best);
+                        camera.setParameters(p);
+                    }
+                } catch (Exception ignored) { }
+            }
+        }, 40);
+    }
+
+    /** Tap to focus: x and y are where the finger touched, inside a view of the given size. */
+    public void focusAt(final float x, final float y, final int viewW, final int viewH) {
+        handler.post(new Runnable() {
+            @Override public void run() {
+                try {
+                    if (camera == null || viewW <= 0 || viewH <= 0) return;
+                    Matrix matrix = new Matrix();
+                    matrix.setScale(front ? -1 : 1, 1);
+                    matrix.postRotate(shownDegrees);
+                    matrix.postScale(viewW / 2000f, viewH / 2000f);
+                    matrix.postTranslate(viewW / 2f, viewH / 2f);
+                    Matrix inverse = new Matrix();
+                    if (!matrix.invert(inverse)) return;
+                    float[] point = { x, y };
+                    inverse.mapPoints(point);
+                    int cx = Math.round(point[0]);
+                    int cy = Math.round(point[1]);
+                    Rect box = new Rect(clampArea(cx - 120), clampArea(cy - 120), clampArea(cx + 120), clampArea(cy + 120));
+
+                    Camera.Parameters p = camera.getParameters();
+                    List<String> modes = p.getSupportedFocusModes();
+                    if (modes == null || !modes.contains(Camera.Parameters.FOCUS_MODE_AUTO) || p.getMaxNumFocusAreas() <= 0) {
+                        listener.onFocusLocked(false, false);
+                        return;
+                    }
+                    List<Camera.Area> areas = new java.util.ArrayList<Camera.Area>();
+                    areas.add(new Camera.Area(box, 1000));
+                    p.setFocusAreas(areas);
+                    if (p.getMaxNumMeteringAreas() > 0) p.setMeteringAreas(areas);
+                    p.setFocusMode(Camera.Parameters.FOCUS_MODE_AUTO);
+                    camera.setParameters(p);
+                    tapFocused = true;
+                    camera.autoFocus(new Camera.AutoFocusCallback() {
+                        @Override public void onAutoFocus(boolean success, Camera c) {
+                            listener.onFocusLocked(true, success);
+                        }
+                    });
+                } catch (Exception e) {
+                    listener.onFocusLocked(false, false);
+                }
+            }
+        });
+    }
+
+    private static int clampArea(int value) {
+        return Math.max(-1000, Math.min(1000, value));
+    }
+
+    /** Goes back to automatic focus after a tap-to-focus. */
+    public void releaseFocus() {
+        handler.post(new Runnable() {
+            @Override public void run() {
+                tapFocused = false;
+                try {
+                    if (camera == null) return;
+                    camera.cancelAutoFocus();
+                    Camera.Parameters p = camera.getParameters();
+                    try { p.setFocusAreas(null); } catch (Exception ignored) { }
+                    try { p.setMeteringAreas(null); } catch (Exception ignored) { }
+                    applyWanted(p);
+                    camera.setParameters(p);
+                } catch (Exception ignored) { }
+                listener.onFocusLocked(false, true);
+            }
+        });
+    }
+
+    public void setSteady(final boolean on) {
+        handler.post(new Runnable() {
+            @Override public void run() {
+                wantSteady = on;
+                try {
+                    if (camera == null) return;
+                    Camera.Parameters p = camera.getParameters();
+                    applyWanted(p);
+                    camera.setParameters(p);
+                } catch (Exception ignored) { }
+            }
+        });
+    }
+
+    /** Takes a full-size photo. The picture freezes for a moment while the phone saves it. */
+    public void takePhoto(final PhotoListener result) {
+        handler.post(new Runnable() {
+            @Override public void run() {
+                if (camera == null) { result.onPhotoError("The camera is not ready."); return; }
+                if (photoBusy) return;
+                photoBusy = true;
+                boolean canFocus = false;
+                try {
+                    List<String> modes = camera.getParameters().getSupportedFocusModes();
+                    canFocus = modes != null && modes.contains(Camera.Parameters.FOCUS_MODE_AUTO);
+                } catch (Exception ignored) { }
+                if (tapFocused || !canFocus) {
+                    shoot(result);
+                    return;
+                }
+                final boolean[] taken = new boolean[1];
+                final Runnable once = new Runnable() {
+                    @Override public void run() {
+                        if (taken[0]) return;
+                        taken[0] = true;
+                        shoot(result);
+                    }
+                };
+                handler.postDelayed(once, 2500);          // some phones never answer the focus call
+                try {
+                    camera.autoFocus(new Camera.AutoFocusCallback() {
+                        @Override public void onAutoFocus(boolean success, Camera c) { once.run(); }
+                    });
+                } catch (Exception e) {
+                    once.run();
+                }
+            }
+        });
+    }
+
+    private void shoot(final PhotoListener result) {
+        try {
+            Camera.Parameters p = camera.getParameters();
+            p.setRotation(sentDegrees);
+            camera.setParameters(p);
+        } catch (Exception ignored) { }
+        try {
+            camera.takePicture(null, null, new Camera.PictureCallback() {
+                @Override public void onPictureTaken(byte[] data, Camera c) {
+                    restartPreview();
+                    photoBusy = false;
+                    if (data == null) result.onPhotoError("The phone did not give a picture.");
+                    else result.onPhoto(data, 0, true);
+                }
+            });
+        } catch (Exception e) {
+            photoBusy = false;
+            restartPreview();
+            result.onPhotoError("The photo could not be taken.");
+        }
+    }
+
+    private void restartPreview() {
+        try {
+            if (camera == null) return;
+            camera.setPreviewCallbackWithBuffer(this);
+            camera.addCallbackBuffer(new byte[previewBytes]);
+            camera.addCallbackBuffer(new byte[previewBytes]);
+            camera.startPreview();
+        } catch (Exception ignored) { }
+    }
+
+    /** A copy of the live picture, saved without freezing it. It is as sharp as the live picture, not a full photo. */
+    public void quickPhoto(PhotoListener result) {
+        quickListener = result;
     }
 
     public void toggleTorch() {
@@ -254,9 +498,12 @@ public class CameraSource implements StreamClient.Source, Camera.PreviewCallback
         if (p.isAutoWhiteBalanceLockSupported()) p.setAutoWhiteBalanceLock(wantWhiteLock);
         List<String> focus = p.getSupportedFocusModes();
         if (focus != null) {
-            String mode = wantFocusLock ? Camera.Parameters.FOCUS_MODE_AUTO : Camera.Parameters.FOCUS_MODE_CONTINUOUS_VIDEO;
+            String mode = (wantFocusLock || tapFocused) ? Camera.Parameters.FOCUS_MODE_AUTO : Camera.Parameters.FOCUS_MODE_CONTINUOUS_VIDEO;
             if (focus.contains(mode)) p.setFocusMode(mode);
         }
+        try {
+            if (p.isVideoStabilizationSupported()) p.setVideoStabilization(wantSteady);
+        } catch (Exception ignored) { }
     }
 
     private static byte[] readCaps(Camera.Parameters p) {
@@ -270,6 +517,9 @@ public class CameraSource implements StreamClient.Source, Camera.PreviewCallback
         List<String> focus = p.getSupportedFocusModes();
         if (focus != null && focus.contains(Camera.Parameters.FOCUS_MODE_AUTO)
                 && focus.contains(Camera.Parameters.FOCUS_MODE_CONTINUOUS_VIDEO)) flags |= 32;
+        try {
+            if (p.isVideoStabilizationSupported()) flags |= 64;
+        } catch (Exception ignored) { }
         int balanceMask = 0;
         List<String> balances = p.getSupportedWhiteBalance();
         if (balances != null) {
@@ -311,6 +561,18 @@ public class CameraSource implements StreamClient.Source, Camera.PreviewCallback
     @Override
     public void onPreviewFrame(byte[] data, Camera source) {
         if (data == null) return;
+        PhotoListener quick = quickListener;
+        if (quick != null && data.length >= width * height * 3 / 2) {
+            quickListener = null;
+            try {
+                ByteArrayOutputStream still = new ByteArrayOutputStream(256 * 1024);
+                new YuvImage(data, ImageFormat.NV21, width, height, null)
+                        .compressToJpeg(new Rect(0, 0, width, height), 95, still);
+                quick.onPhoto(still.toByteArray(), turns, false);
+            } catch (Exception e) {
+                quick.onPhotoError("The picture could not be saved.");
+            }
+        }
         synchronized (lock) {
             if (wanted && data.length >= width * height * 3 / 2) {
                 if (pending.length != data.length) pending = new byte[data.length];

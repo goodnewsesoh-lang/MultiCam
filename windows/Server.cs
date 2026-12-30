@@ -132,7 +132,7 @@ namespace MultiCam
             {
                 var s = link.Stream;
                 var magic = Read(s, 5);
-                if (Encoding.ASCII.GetString(magic, 0, 4) != "MCAM" || (magic[4] != 1 && magic[4] != 2)) return;
+                if (Encoding.ASCII.GetString(magic, 0, 4) != "MCAM" || (magic[4] < 1 || magic[4] > 3)) return;
                 link.Version = magic[4];
                 string id = ReadText(s);
                 string name = ReadText(s);
@@ -148,6 +148,15 @@ namespace MultiCam
                     {
                         var ack = Read(s, 5);
                         studio.Messages.OnAck(phone, (ack[0] << 24) | (ack[1] << 16) | (ack[2] << 8) | ack[3], ack[4]);
+                        continue;
+                    }
+                    if (type == 'D')
+                    {
+                        var d = Read(s, 3);
+                        phone.Battery = d[0];
+                        phone.Charging = d[1] != 0;
+                        phone.WifiBars = d[2];
+                        phone.StatusAt = Environment.TickCount;
                         continue;
                     }
                     if (type == 'I')
