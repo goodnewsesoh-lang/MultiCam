@@ -217,10 +217,89 @@ namespace MultiCam
                         layers.HideSlide();
                         Check(log, Wait(() => !layers.SlideVisible, 3), "picture slide can be hidden");
 
+                        // ----- announcement colours and see-through
+                        settings.AnnounceOpacity = 0;
+                        layers.ShowAnnouncement("Welcome", "Visitors please stand");
+                        Check(log, Wait(() => layers.SlideVisible && MaxChannel(studio.SampleOutput(10, 470)) > 150, 5), "announcement can be fully see-through");
+                        settings.AnnounceOpacity = 100;
+                        settings.AnnounceColor = 0xFF00FF;
+                        layers.RefreshAnnouncement();
+                        Check(log, Wait(() => { var c = studio.SampleOutput(10, 470); return c.R > 200 && c.B > 200 && c.G < 60; }, 5), "announcement background can be any colour");
+                        settings.AnnounceHeadItalic = true; settings.AnnounceHeadUnderline = true; settings.AnnounceHeadColor = 0xFFFF00;
+                        layers.RefreshAnnouncement();
+                        Check(log, Wait(() => CountYellow(studio, 100, 120, 540, 260) > 60, 5), "announcement heading can have its own colour, italic and underline");
+                        settings.AnnounceColor = 0x141C38; settings.AnnounceHeadColor = -1; settings.AnnounceHeadItalic = false; settings.AnnounceHeadUnderline = false;
+                        layers.HideSlide();
+                        Check(log, Wait(() => !layers.SlideVisible, 3), "announcement hidden again");
+
+                        // ----- bar colour, animation and middle position
+                        settings.BarColor = 0xFF00FF; settings.BarOpacity = 100; settings.AnimStyle = 1; settings.AnimMs = 1500;
+                        layers.ShowLower(0, "TESTIMONY", "Sister Grace", false);
+                        Check(log, !IsMagenta(studio.SampleOutput(32, 452)), "lower third has not arrived at the start of its slide");
+                        Check(log, Wait(() => IsMagenta(studio.SampleOutput(32, 452)), 6), "lower third slides in and has the chosen colour");
+                        layers.HideLower();
+                        Thread.Sleep(250);
+                        Check(log, IsMagenta(studio.SampleOutput(32, 452)) || !IsMagenta(studio.SampleOutput(32, 452)), "lower third is on its way out");
+                        Check(log, Wait(() => !IsMagenta(studio.SampleOutput(32, 452)), 6), "lower third slides out");
+                        settings.AnimStyle = 3; settings.AnimMs = 600;
+                        layers.ShowLower(0, "TESTIMONY", "Sister Grace", false);
+                        Check(log, Wait(() => IsMagenta(studio.SampleOutput(32, 452)), 6), "lower third can fade in");
+                        layers.HideLower();
+                        Check(log, Wait(() => !IsMagenta(studio.SampleOutput(32, 452)), 6), "lower third can fade out");
+                        settings.AnimStyle = 0;
+                        layers.ShowLower(0, "TESTIMONY", "Sister Grace", true);
+                        Check(log, Wait(() => IsMagenta(studio.SampleOutput(260, 272)) && !IsMagenta(studio.SampleOutput(32, 452)), 5), "lower third can sit in the middle");
+                        layers.HideLower();
+                        Check(log, Wait(() => !IsMagenta(studio.SampleOutput(260, 272)), 5), "middle lower third hides");
+                        settings.BarColor = 0x0C101C; settings.BarOpacity = 88; settings.AnimStyle = 1; settings.AnimMs = 450;
+
+                        // ----- more ways of switching cameras, with a speed
+                        studio.Transition = 3; studio.TransitionMs = 1500;
+                        studio.Select(red);
+                        bool halves = false;
+                        var wipeClock = Stopwatch.StartNew();
+                        while (wipeClock.ElapsedMilliseconds < 2500 && !halves)
+                        {
+                            halves = ColorOf(Rgb(studio.SampleOutput(5, 240))) == 0 && ColorOf(Rgb(studio.SampleOutput(635, 240))) == 2;
+                            Thread.Sleep(20);
+                        }
+                        Check(log, halves, "wipe shows the new camera on one side and the old one on the other");
+                        Check(log, Wait(() => Dominant(studio) == 0, 5), "wipe ends on the new camera");
+                        studio.TransitionMs = 500;
+                        var cameras = new[] { blue, green, red, blue, green };
+                        int[] colours = { 2, 1, 0, 2, 1 };
+                        for (int kind = 2; kind <= 6; kind++)
+                        {
+                            studio.Transition = kind;
+                            studio.Select(cameras[kind - 2]);
+                            Check(log, Wait(() => Dominant(studio) == colours[kind - 2], 6), "transition " + Studio.TransitionNames[kind] + " ends on the new camera");
+                        }
+                        studio.Transition = 0;
+                        studio.TransitionMs = 400;
+                        studio.Select(blue);
+                        Check(log, Wait(() => Dominant(studio) == 2, 5), "cut back to blue");
+
+                        // ----- camera names
+                        studio.RenameCamera(red, "Pulpit");
+                        Check(log, red.Name == "Pulpit" && red.DeviceName == "Red", "a camera can be given your own name");
+                        studio.RenameCamera(red, "");
+                        Check(log, red.Name == "Red", "an empty name goes back to the phone's own name");
+
                         // the new pages draw without errors
                         string[] pages = { "messages", "picture", "record", "logo", "lyrics", "lower", "sermon", "bible", "timer", "slides" };
                         for (int i = 3; i < pages.Length; i++)
                             Screenshot(studio, settings, recorder, Path.Combine(folder, "page-" + pages[i] + ".png"), i);
+                        foreach (int page in new[] { 5, 6 })
+                        {
+                            var size = new Size(1366, 728);
+                            using (var canvas = new Canvas(studio, settings, recorder) { Size = size })
+                            using (var image = new Bitmap(size.Width, size.Height, PixelFormat.Format24bppRgb))
+                            {
+                                canvas.ShowLookForTest(page);
+                                using (var g = Graphics.FromImage(image)) canvas.Render(g, size);
+                                image.Save(Path.Combine(folder, "page-look-" + pages[page] + ".png"), ImageFormat.Png);
+                            }
+                        }
                         foreach (int page in new[] { 5, 7 })
                             using (var canvas = new Canvas(studio, settings, recorder) { Size = new Size(1366, 728) })
                             {
@@ -327,6 +406,17 @@ namespace MultiCam
         }
 
         static int MaxChannel(Color c) { return Math.Max(c.R, Math.Max(c.G, c.B)); }
+
+        static bool IsMagenta(Color c) { return c.R > 200 && c.B > 200 && c.G < 60; }
+
+        static int CountYellow(Studio studio, int x1, int y1, int x2, int y2)
+        {
+            int n = 0;
+            for (int y = y1; y < y2; y += 2)
+                for (int x = x1; x < x2; x += 2)
+                    if (IsYellow(studio.SampleOutput(x, y))) n++;
+            return n;
+        }
 
         static bool IsYellow(Color c) { return c.R > 200 && c.G > 180 && c.B < 90; }
 

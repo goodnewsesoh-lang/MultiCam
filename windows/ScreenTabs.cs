@@ -21,7 +21,7 @@ namespace MultiCam
             timerLabelBox = MakeBox(false, 60);
             timerLabelBox.Text = "Service starts in";
             slideHeadBox = MakeBox(false, 60);
-            slideTextBox = MakeBox(true, 600);
+            slideTextBox = MakeBox(true, 1500);
         }
 
         // ---------------------------------------------------------------- timer page
@@ -82,12 +82,42 @@ namespace MultiCam
 
         // ---------------------------------------------------------------- slides page
 
+        int slidesMode;                                // 0 announcement, 1 picture slides
+        List<string> announceParts = new List<string>();
+        string announceFor = "\u0001";
+        int announceCurrent = -1;
+        readonly ScrollState announceScroll = new ScrollState();
+
+        void AnnouncementChanged() { settings.Save(); studio.Overlays.RefreshAnnouncement(); }
+
+        void ShowAnnouncePart(int i)
+        {
+            string heading = slideHeadBox.Text.Trim();
+            if (announceParts.Count == 0)
+            {
+                if (heading.Length == 0) return;
+                announceCurrent = -1;
+                studio.Overlays.ShowAnnouncement(heading, "");
+                return;
+            }
+            i = Settings.Clamp(i, 0, announceParts.Count - 1);
+            announceCurrent = i;
+            studio.Overlays.ShowAnnouncement(heading, announceParts[i]);
+        }
+
         void ShowTypedAnnouncement()
         {
-            string heading = slideHeadBox.Text.Trim(), text = slideTextBox.Text.Trim();
-            if (heading.Length == 0 && text.Length == 0) return;
-            studio.Overlays.ShowAnnouncement(heading, text);
-            slideCurrent = -1;
+            if (slideHeadBox.Text.Trim().Length == 0 && slideTextBox.Text.Trim().Length == 0) return;
+            ShowAnnouncePart(announceCurrent < 0 ? 0 : announceCurrent);
+        }
+
+        bool StepAnnounce(int direction)
+        {
+            if (announceParts.Count == 0) return false;
+            int next = announceCurrent < 0 ? (direction > 0 ? 0 : announceParts.Count - 1) : announceCurrent + direction;
+            ShowAnnouncePart(Settings.Clamp(next, 0, announceParts.Count - 1));
+            Invalidate();
+            return true;
         }
 
         void ShowPictureSlide(int index)
@@ -100,6 +130,7 @@ namespace MultiCam
 
         bool StepSlides(int direction)
         {
+            if (slidesMode == 0) return StepAnnounce(direction);
             var names = slides.Names();
             if (names.Count == 0) return false;
             int next = slideCurrent < 0 ? (direction > 0 ? 0 : names.Count - 1) : Settings.Clamp(slideCurrent + direction, 0, names.Count - 1);
@@ -127,29 +158,79 @@ namespace MultiCam
         {
             var layers = studio.Overlays;
             int y = body.Y;
-            Section(g, body, ref y, "ANNOUNCEMENT   (heading and words)");
+            var flow = new Flow(body.X, y, body.Width);
+            Chip(g, flow, "Announcement", slidesMode == 0, true, () => slidesMode = 0, null);
+            Chip(g, flow, "Picture slides", slidesMode == 1, true, () => slidesMode = 1, null);
+            y = flow.Bottom + 10;
+            if (slidesMode == 0) DrawAnnouncement(g, body, y);
+            else DrawPictureSlides(g, body, y);
+        }
+
+        void DrawAnnouncement(Graphics g, Rectangle body, int y)
+        {
+            var layers = studio.Overlays;
+            Section(g, body, ref y, "HEADING");
             PlaceBox(g, slideHeadBox, new Rectangle(body.X, y, body.Width, 34));
             y += 40;
-            PlaceBox(g, slideTextBox, new Rectangle(body.X, y, body.Width, 72));
-            y += 82;
 
+            var flow = new Flow(body.X, y, body.Width);
+            Chip(g, flow, "Italic", settings.AnnounceHeadItalic, true, () => { settings.AnnounceHeadItalic = !settings.AnnounceHeadItalic; AnnouncementChanged(); }, null);
+            Chip(g, flow, "Underline", settings.AnnounceHeadUnderline, true, () => { settings.AnnounceHeadUnderline = !settings.AnnounceHeadUnderline; AnnouncementChanged(); }, null);
+            Color headColor = settings.AnnounceHeadColor >= 0 ? Settings.FromRgb(settings.AnnounceHeadColor) : Overlays.AccentOf(settings);
+            ColorButton(g, flow, "Heading colour", headColor, () => PickColor(headColor,
+                c => { settings.AnnounceHeadColor = Settings.ToRgb(c); AnnouncementChanged(); }));
+            ColorButton(g, flow, "Background", Settings.FromRgb(settings.AnnounceColor), () => PickColor(Settings.FromRgb(settings.AnnounceColor),
+                c => { settings.AnnounceColor = Settings.ToRgb(c); AnnouncementChanged(); }));
+            y = flow.Bottom + 10;
+
+            int see = 100 - settings.AnnounceOpacity;
+            Slider(g, body, ref y, "CAMERA SHOWS THROUGH   (0 = solid colour, 100 = camera only)", see + "%", 0, 100, see,
+                   v => { settings.AnnounceOpacity = 100 - v; layers.RefreshAnnouncement(); }, () => settings.Save());
+
+            Section(g, body, ref y, "WORDS   (a blank line starts the next part)");
+            PlaceBox(g, slideTextBox, new Rectangle(body.X, y, body.Width, 70));
+            y += 78;
+
+            if (announceFor != slideTextBox.Text)
+            {
+                announceFor = slideTextBox.Text;
+                announceParts = TextLibrary.Slides(slideTextBox.Text);
+                if (announceCurrent >= announceParts.Count) announceCurrent = -1;
+            }
             bool typed = slideHeadBox.Text.Trim().Length > 0 || slideTextBox.Text.Trim().Length > 0;
             bool onNow = layers.SlideVisible;
-            ButtonRow(g, new Rectangle(body.X, y, body.Width, 40),
-                new[] { "Show announcement", onNow ? "Hide slide" : "Nothing shown" },
-                new[] { Theme.Accent, onNow ? Theme.Live : Theme.Chip },
-                new Action[] { ShowTypedAnnouncement, layers.HideSlide },
-                new[] { typed, onNow });
-            y += 50;
-            DrawText(g, onNow ? "On screen now:  " + Shorten(layers.SlideName, 40) : "No slide on screen.", small,
-                     onNow ? Theme.Good : Theme.Muted, new Rectangle(body.X, y, body.Width, 20), StringAlignment.Near);
-            y += 30;
+            bool many = announceParts.Count > 1;
+            ButtonRow(g, new Rectangle(body.X, y, body.Width, 38),
+                new[] { "◀  Previous", "Next  ▶", onNow ? "Hide slide" : "Show" },
+                new[] { Theme.Chip, Theme.Accent, onNow ? Theme.Live : Theme.Good },
+                new Action[] { () => StepAnnounce(-1), () => StepAnnounce(1), onNow ? (Action)layers.HideSlide : ShowTypedAnnouncement },
+                new[] { many, many, onNow || typed });
+            y += 46;
 
+            if (announceParts.Count > 1)
+            {
+                var rows = new List<string>();
+                for (int i = 0; i < announceParts.Count; i++) rows.Add((i + 1) + "     " + announceParts[i].Replace("\n", "   /   "));
+                var listArea = new Rectangle(body.X, y, body.Width, Math.Max(40, body.Bottom - y));
+                DrawRows(g, listArea, rows, onNow ? announceCurrent : -1, announceScroll, i => ShowAnnouncePart(i));
+            }
+            else if (onNow)
+                DrawText(g, "On screen now:  " + Shorten(layers.SlideName, 40), small, Theme.Good, new Rectangle(body.X, y, body.Width, 20), StringAlignment.Near);
+        }
+
+        void DrawPictureSlides(Graphics g, Rectangle body, int y)
+        {
+            var layers = studio.Overlays;
+            bool onNow = layers.SlideVisible;
+            ButtonRow(g, new Rectangle(body.X, y, body.Width, 38),
+                new[] { "◀  Previous", "Next  ▶", onNow ? "Hide slide" : "Nothing shown" },
+                new[] { Theme.Chip, Theme.Accent, onNow ? Theme.Live : Theme.Chip },
+                new Action[] { () => StepSlides(-1), () => StepSlides(1), layers.HideSlide },
+                new[] { true, true, onNow });
+            y += 46;
             Section(g, body, ref y, "PICTURE SLIDES   (click to show, right-click to remove)");
             var flow = new Flow(body.X, y, body.Width);
             Chip(g, flow, "+ Add pictures", false, true, AddSlides, null);
-            Chip(g, flow, "Previous", false, true, () => StepSlides(-1), null);
-            Chip(g, flow, "Next", false, true, () => StepSlides(1), null);
             y = flow.Bottom + 8;
             var names = slides.Names();
             var listArea = new Rectangle(body.X, y, body.Width, Math.Max(40, body.Bottom - y));

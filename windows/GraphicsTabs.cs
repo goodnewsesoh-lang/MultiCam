@@ -102,6 +102,8 @@ namespace MultiCam
             sermonTitle.Text = "Thanksgiving";
             sermonText.Text = "Reasons for Thanksgiving | 1. For life\n2. For God's benefits (Psalm 103:1-5)\n3. For the cross";
             lowerHeadingBox.Text = "TESTIMONIES";
+            slideHeadBox.Text = "Welcome";
+            slideTextBox.Text = "First part of the announcement\r\n\r\nSecond part\r\n\r\nThird part";
             while (order.Items.Count < 14) order.Items.Add(new[] { "Test item " + order.Items.Count, "" });     // not saved
             if (Bible.Ready)
             {
@@ -521,6 +523,7 @@ namespace MultiCam
         void DrawLowerTab(Graphics g, Rectangle body)
         {
             var layers = studio.Overlays;
+            if (barLookOpen) { DrawBarLook(g, body); return; }
             int y = body.Y;
             Section(g, body, ref y, "HEADING   (for example TESTIMONIES)");
             PlaceBox(g, lowerHeadingBox, new Rectangle(body.X, y, body.Width, 34));
@@ -538,6 +541,7 @@ namespace MultiCam
                 Chip(g, flow, Overlays.AccentNames[i], settings.AccentIndex == i, true,
                      () => { settings.AccentIndex = accent; settings.Save(); layers.StyleChanged(); }, null);
             }
+            Chip(g, flow, "Look & style...", false, true, () => barLookOpen = true, null);
             y = flow.Bottom + 12;
 
             bool typed = lowerHeadingBox.Text.Trim().Length > 0 || lowerBodyBox.Text.Trim().Length > 0;
@@ -565,7 +569,7 @@ namespace MultiCam
         {
             string heading = lowerHeadingBox.Text.Trim(), body = lowerBodyBox.Text.Trim();
             if (heading.Length == 0 && body.Length == 0) return;
-            studio.Overlays.ShowLower(lowerStyle, heading, body);
+            studio.Overlays.ShowLower(lowerStyle, heading, body, settings.LowerMiddle);
             LowerSource = 5;
         }
 
@@ -601,6 +605,7 @@ namespace MultiCam
         void DrawSermonTab(Graphics g, Rectangle body)
         {
             var layers = studio.Overlays;
+            if (barLookOpen) { DrawBarLook(g, body); return; }
             int y = body.Y;
             Section(g, body, ref y, "SAVED NOTES   (right-click to delete)");
             var flow = new Flow(body.X, y, body.Width);
@@ -610,6 +615,7 @@ namespace MultiCam
                 Chip(g, flow, Shorten(name, 20), sermonTitle.Text.Trim() == name, true, () => OpenNotes(note), pt => NotesMenu(note, pt));
             }
             Chip(g, flow, "+ New notes", false, true, NewNotes, null);
+            Chip(g, flow, "Look & style...", false, true, () => barLookOpen = true, null);
             y = flow.Bottom + 10;
 
             PlaceBox(g, sermonTitle, new Rectangle(body.X, y, body.Width, 34));

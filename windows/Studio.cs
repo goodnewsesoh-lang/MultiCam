@@ -33,7 +33,8 @@ namespace MultiCam
     {
         public readonly string Id;
         public readonly int Slot;
-        public volatile string Name;
+        public volatile string Name;          // what the laptop shows: the cameraman's own name for it, or else the phone's name
+        public volatile string DeviceName;    // the name the phone gave itself
         internal Connection Link;          // guarded by Studio.Sync
 
         readonly object frameLock = new object();
@@ -130,12 +131,21 @@ namespace MultiCam
     public class Studio : IDisposable
     {
         public const int MaxPhones = 16;
-        const int FadeMs = 400;
 
         public readonly object Sync = new object();
         public readonly int Width;
         public readonly int Height;
-        public volatile bool Fade;
+        /// <summary>How the picture changes when another camera goes on air: 0 cut, 1 fade, 2 dip to black, 3 wipe right, 4 wipe left, 5 slide, 6 zoom.</summary>
+        public volatile int Transition;
+        public volatile int TransitionMs = 400;
+        public static readonly string[] TransitionNames = { "Cut", "Fade", "Dip to black", "Wipe right", "Wipe left", "Slide", "Zoom" };
+
+        /// <summary>True for any transition but Cut. Setting it to true chooses Fade if no transition was chosen yet.</summary>
+        public bool Fade
+        {
+            get { return Transition != 0; }
+            set { Transition = value ? (Transition == 0 ? 1 : Transition) : 0; }
+        }
         public string CameraError { get; private set; }
         public readonly ProfileStore Profiles;
         public readonly MessageCenter Messages;
@@ -246,7 +256,9 @@ namespace MultiCam
                     phones.Sort((a, b) => a.Slot.CompareTo(b.Slot));
                 }
                 old = phone.Link;
-                phone.Name = name;
+                phone.DeviceName = name;
+                var nick = Profiles.Get(id).Nick;
+                phone.Name = string.IsNullOrWhiteSpace(nick) ? name : nick;
                 phone.Link = link;
             }
             if (old != null) old.Close();
@@ -300,6 +312,16 @@ namespace MultiCam
         {
             var link = phone.Link;
             if (link != null && link.Version >= 2) link.SendSetting(key, value);
+        }
+
+        /// <summary>Gives a camera a name of your own, such as Pulpit or Choir. An empty name goes back to the phone's own name.</summary>
+        public void RenameCamera(Phone phone, string nick)
+        {
+            nick = (nick ?? "").Replace("|", " ").Trim();
+            if (nick.Length > 24) nick = nick.Substring(0, 24).Trim();
+            Profiles.Get(phone.Id).Nick = nick;
+            Profiles.Save();
+            phone.Name = nick.Length > 0 ? nick : (phone.DeviceName ?? phone.Name);
         }
 
         /// <summary>Stops the cameraman from changing zoom, focus, brightness and steady shot on his phone.</summary>
@@ -401,11 +423,22 @@ namespace MultiCam
             lock (outputLock) return composed.GetPixel(x, y);
         }
 
+        static void DrawFaded(Graphics g, Bitmap picture, Rectangle full, float alpha)
+        {
+            if (alpha <= 0f) return;
+            using (var attributes = new ImageAttributes())
+            {
+                attributes.SetColorMatrix(new ColorMatrix { Matrix33 = Math.Min(1f, alpha) });
+                g.DrawImage(picture, full, 0, 0, full.Width, full.Height, GraphicsUnit.Pixel, attributes);
+            }
+        }
+
         void MixLoop()
         {
             Phone shown = null;               // null means black
             var fadeClock = new Stopwatch();
             var full = new Rectangle(0, 0, Width, Height);
+            int kind = 1, duration = 400;
 
             while (running)
             {
@@ -421,10 +454,12 @@ namespace MultiCam
                     {
                         if (wanted != shown)
                         {
-                            if (Fade)
+                            if (Transition != 0)
                             {
                                 using (var g = Graphics.FromImage(fadeFrom)) g.DrawImageUnscaled(output, 0, 0);
                                 fadeClock.Restart();
+                                kind = Transition;
+                                duration = Math.Max(100, TransitionMs);
                             }
                             else fadeClock.Reset();
                             shown = wanted;
@@ -433,23 +468,64 @@ namespace MultiCam
                         // A removed camera has no picture: hold the last output.
                         if (shown == null || shown.HasFrame)
                         {
+                            float t = 1f;                      // how far the change has got, 0 to 1
+                            if (fadeClock.IsRunning)
+                            {
+                                t = (float)fadeClock.ElapsedMilliseconds / duration;
+                                if (t >= 1f) { fadeClock.Reset(); t = 1f; }
+                            }
+                            bool changing = fadeClock.IsRunning;
+                            int shift = (int)(t * Width);
+
                             using (var g = Graphics.FromImage(output))
                             {
                                 g.InterpolationMode = InterpolationMode.Bilinear;
                                 g.PixelOffsetMode = PixelOffsetMode.Half;
                                 g.Clear(Color.Black);
-                                if (shown != null) shown.Draw(g, full);
-
-                                if (fadeClock.IsRunning)
+                                if (changing && kind == 5)
                                 {
-                                    float alpha = 1f - (float)fadeClock.ElapsedMilliseconds / FadeMs;
-                                    if (alpha <= 0f) fadeClock.Reset();
-                                    else
-                                        using (var attributes = new ImageAttributes())
+                                    // the new picture pushes the old one out to the left
+                                    if (shown != null) shown.Draw(g, new Rectangle(Width - shift, 0, Width, Height));
+                                    g.DrawImageUnscaled(fadeFrom, -shift, 0);
+                                }
+                                else if (changing && kind == 6)
+                                {
+                                    // the new picture grows in over the old one
+                                    g.DrawImageUnscaled(fadeFrom, 0, 0);
+                                    float scale = 0.4f + 0.6f * t;
+                                    int w = (int)(Width * scale), h = (int)(Height * scale);
+                                    var area = new Rectangle((Width - w) / 2, (Height - h) / 2, w, h);
+                                    if (shown != null) shown.Draw(g, area);
+                                    else g.FillRectangle(Brushes.Black, area);
+                                }
+                                else if (changing && kind == 2 && t < 0.5f)
+                                {
+                                    // old picture fades down to black, then the new one fades up
+                                    DrawFaded(g, fadeFrom, full, 1f - 2f * t);
+                                }
+                                else
+                                {
+                                    if (shown != null) shown.Draw(g, full);
+                                    if (changing)
+                                    {
+                                        if (kind == 1) DrawFaded(g, fadeFrom, full, 1f - t);
+                                        else if (kind == 2)
                                         {
-                                            attributes.SetColorMatrix(new ColorMatrix { Matrix33 = alpha });
-                                            g.DrawImage(fadeFrom, full, 0, 0, Width, Height, GraphicsUnit.Pixel, attributes);
+                                            using (var brush = new SolidBrush(Color.FromArgb((int)(255 * (2f - 2f * t)), 0, 0, 0)))
+                                                g.FillRectangle(brush, full);
                                         }
+                                        else if (kind == 3)
+                                        {
+                                            // new picture is uncovered from the left, the old one stays on the right
+                                            var rest = new Rectangle(shift, 0, Width - shift, Height);
+                                            g.DrawImage(fadeFrom, rest, rest.X, 0, rest.Width, rest.Height, GraphicsUnit.Pixel);
+                                        }
+                                        else if (kind == 4)
+                                        {
+                                            int keep = Width - shift;
+                                            g.DrawImage(fadeFrom, new Rectangle(0, 0, keep, Height), 0, 0, keep, Height, GraphicsUnit.Pixel);
+                                        }
+                                    }
                                 }
                             }
                         }

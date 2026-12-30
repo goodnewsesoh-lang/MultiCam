@@ -239,8 +239,10 @@ namespace MultiCam
 
         public void ToggleFade()
         {
-            studio.Fade = !studio.Fade;
-            settings.Fade = studio.Fade;
+            if (studio.Transition != 0) { lastTransition = studio.Transition; studio.Transition = 0; }
+            else studio.Transition = lastTransition == 0 ? 1 : lastTransition;
+            settings.Transition = studio.Transition;
+            settings.Fade = studio.Transition != 0;
             settings.Save();
             Invalidate();
         }
@@ -306,6 +308,7 @@ namespace MultiCam
             var photo = menu.Items.Add("Take a photo on this phone", null, delegate { studio.TakePhotoOn(phone); });
             photo.Enabled = phone.Link != null && phone.Link.Version >= 3;
             menu.Items.Add("Send a message", null, delegate { sendSlot = phone.Slot; SetTab(Tab.Messages); FocusInput(); });
+            menu.Items.Add("Rename this camera...", null, delegate { RenameCamera(phone); });
             menu.Items.Add("Adjust picture", null, delegate { pictureSlot = phone.Slot; SetTab(Tab.Picture); });
             var remove = menu.Items.Add("Remove from list", null, delegate { studio.Remove(phone); });
             remove.Enabled = !phone.Online;
@@ -1003,7 +1006,7 @@ namespace MultiCam
         {
             int x = area.X;
             x = DrawButton(g, x, area, 130, studio.Black ? "SHOW CAMERA" : "BLACK  (0)", studio.Black ? Theme.Live : Theme.Panel, studio.ToggleBlack);
-            x = DrawButton(g, x, area, 140, studio.Fade ? "Switch: Fade" : "Switch: Cut", Theme.Panel, ToggleFade);
+            x = DrawButton(g, x, area, 190, "Switch: " + Studio.TransitionNames[Math.Max(0, Math.Min(6, studio.Transition))] + "  ▾", Theme.Panel, TransitionMenu);
             x = DrawButton(g, x, area, 130, "Snapshot  (S)", Theme.Panel, delegate { TakeSnapshot(null); });
 
             int right = area.Right;

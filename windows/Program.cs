@@ -32,7 +32,8 @@ namespace MultiCam
                 var settings = Settings.Load();
                 using (var studio = new Studio(settings.Width, settings.Height, settings))
                 {
-                    studio.Fade = settings.Fade;
+                    studio.Transition = settings.Transition;
+                    studio.TransitionMs = settings.TransitionMs;
                     PhoneServer server;
                     try { server = new PhoneServer(studio); }
                     catch (Exception e)

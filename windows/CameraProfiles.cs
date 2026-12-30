@@ -12,6 +12,7 @@ namespace MultiCam
         public bool LockExposure;
         public bool LockWhite;
         public bool LockFocus;
+        public string Nick = "";    // the name the laptop shows for this camera instead of the phone's own
         public bool Locked;         // the cameraman may not change his own picture controls
 
         public static readonly string[] WhiteBalanceNames = { "Auto", "Daylight", "Cloudy", "Bulb", "Fluorescent" };
@@ -46,7 +47,8 @@ namespace MultiCam
                         LockExposure = p[3] == "1",
                         LockWhite = p[4] == "1",
                         LockFocus = p[5] == "1",
-                        Locked = p.Length > 6 && p[6] == "1"
+                        Locked = p.Length > 6 && p[6] == "1",
+                        Nick = p.Length > 7 ? p[7] : ""
                     };
                 }
             }
@@ -78,7 +80,7 @@ namespace MultiCam
                     {
                         var p = pair.Value;
                         lines.Add(string.Join("|", new[] { pair.Key, p.Brightness.ToString(), p.WhiteBalance.ToString(),
-                            p.LockExposure ? "1" : "0", p.LockWhite ? "1" : "0", p.LockFocus ? "1" : "0", p.Locked ? "1" : "0" }));
+                            p.LockExposure ? "1" : "0", p.LockWhite ? "1" : "0", p.LockFocus ? "1" : "0", p.Locked ? "1" : "0", (p.Nick ?? "").Replace("|", " ") }));
                     }
                 Directory.CreateDirectory(Path.GetDirectoryName(file));
                 File.WriteAllLines(file, lines.ToArray());

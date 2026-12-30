@@ -19,6 +19,13 @@ namespace MultiCam
             Color.FromArgb(52, 208, 140), Color.FromArgb(240, 240, 240)
         };
 
+        /// <summary>The accent colour (stripe and heading of the bars): one of the ready colours or the one the user picked.</summary>
+        public static Color AccentOf(Settings settings)
+        {
+            if (settings.AccentIndex >= AccentColors.Length) return Settings.FromRgb(settings.AccentCustom);
+            return AccentColors[Math.Max(0, settings.AccentIndex)];
+        }
+
         readonly object gate = new object();
         readonly int width, height;
         readonly Settings settings;
@@ -37,7 +44,10 @@ namespace MultiCam
         int lowerKind;                    // 0 lower third, 1 wide bar
         string lowerHeading = "", lowerBody = "";
         bool lowerOn;
-        Bitmap textLayer;
+        Bitmap lyricsLayer, lowerLayer;
+        bool lowerMiddleNow;                // the lower third that is on screen sits in the middle
+        bool lowerIn;                       // the bar is coming in (true) or going out (false)
+        DateTime lowerStart = DateTime.MinValue;
         bool textDirty = true;
 
         // countdown timer
@@ -136,34 +146,61 @@ namespace MultiCam
                     int w = (int)(source.Width * scale), h = (int)(source.Height * scale);
                     g.DrawImage(source, (width - w) / 2, (height - h) / 2, w, h);
                 }
+                lock (gate) announceHeading = null;
                 SetSlide(layer, System.IO.Path.GetFileNameWithoutExtension(path));
             }
         }
 
-        /// <summary>Shows a plain announcement: a heading and some words on a dark background.</summary>
+        string announceHeading, announceText;          // what the announcement on screen says (null: none)
+
+        /// <summary>Shows an announcement: a heading and some words on a coloured background that can be see-through.</summary>
         public void ShowAnnouncement(string heading, string text)
         {
+            announceHeading = (heading ?? "").Trim();
+            announceText = (text ?? "").Trim();
+            SetSlide(RenderAnnouncement(announceHeading, announceText), announceHeading.Length > 0 ? announceHeading : "Announcement");
+        }
+
+        /// <summary>Draws the announcement again after its colours or heading style changed.</summary>
+        public void RefreshAnnouncement()
+        {
+            string heading, text;
+            lock (gate) { if (slideLayer == null || announceHeading == null) return; heading = announceHeading; text = announceText; }
+            var layer = RenderAnnouncement(heading, text);
+            lock (gate)
+            {
+                if (slideLayer == null || announceHeading == null) { layer.Dispose(); return; }
+                slideLayer.Dispose();
+                slideLayer = layer;
+            }
+        }
+
+        Bitmap RenderAnnouncement(string heading, string text)
+        {
             var layer = new Bitmap(width, height, PixelFormat.Format32bppPArgb);
-            Color accent = AccentColors[Math.Max(0, Math.Min(AccentColors.Length - 1, settings.AccentIndex))];
+            Color accent = AccentOf(settings);
+            Color headColor = settings.AnnounceHeadColor >= 0 ? Settings.FromRgb(settings.AnnounceHeadColor) : accent;
+            var headStyle = FontStyle.Bold | (settings.AnnounceHeadItalic ? FontStyle.Italic : 0) | (settings.AnnounceHeadUnderline ? FontStyle.Underline : 0);
             using (var g = Graphics.FromImage(layer))
             {
                 g.TextRenderingHint = TextRenderingHint.AntiAliasGridFit;
-                using (var brush = new LinearGradientBrush(new Rectangle(0, 0, width, height), Color.FromArgb(10, 16, 34), Color.FromArgb(28, 40, 76), 90f))
-                    g.FillRectangle(brush, 0, 0, width, height);
+                g.Clear(Color.Transparent);
+                int alpha = settings.AnnounceOpacity * 255 / 100;
+                if (alpha > 0)
+                    using (var brush = new SolidBrush(Color.FromArgb(alpha, Settings.FromRgb(settings.AnnounceColor))))
+                        g.FillRectangle(brush, 0, 0, width, height);
                 float s = height / 480f;
                 float margin = 50 * s;
                 var frame = new RectangleF(margin, margin, width - 2 * margin, height - 2 * margin);
                 using (var format = new StringFormat { Alignment = StringAlignment.Center, LineAlignment = StringAlignment.Center })
                 {
-                    heading = (heading ?? "").Trim();
-                    text = (text ?? "").Trim();
                     float headSize = heading.Length > 0 ? 44 * s : 0;
                     float headHeight = 0;
                     if (heading.Length > 0)
                     {
                         while (true)
                         {
-                            using (var font = new Font("Segoe UI", headSize, FontStyle.Bold, GraphicsUnit.Pixel))
+                            using (var font = new Font("Segoe UI", headSize, headStyle, GraphicsUnit.Pixel))
                             {
                                 var m = g.MeasureString(heading, font, (int)frame.Width, format);
                                 if (m.Height <= frame.Height * 0.3f || headSize < 16 * s) { headHeight = m.Height; break; }
@@ -187,10 +224,21 @@ namespace MultiCam
                         }
                     }
                     float top = frame.Y + (frame.Height - headHeight - gap - bodyHeight) / 2;
+                    // a soft dark edge keeps the words readable when the camera shows through
+                    float shadow = Math.Max(1.5f, 2 * s);
+                    using (var edge = new SolidBrush(Color.FromArgb(alpha < 200 ? 170 : 90, 0, 0, 0)))
+                    {
+                        if (heading.Length > 0)
+                            using (var font = new Font("Segoe UI", headSize, headStyle, GraphicsUnit.Pixel))
+                                g.DrawString(heading, font, edge, new RectangleF(frame.X + shadow, top + shadow, frame.Width, headHeight), format);
+                        if (text.Length > 0)
+                            using (var font = new Font("Segoe UI", bodySize, FontStyle.Regular, GraphicsUnit.Pixel))
+                                g.DrawString(text, font, edge, new RectangleF(frame.X + shadow, top + headHeight + gap + shadow, frame.Width, bodyHeight + 2), format);
+                    }
                     if (heading.Length > 0)
                     {
-                        using (var font = new Font("Segoe UI", headSize, FontStyle.Bold, GraphicsUnit.Pixel))
-                        using (var brush = new SolidBrush(accent))
+                        using (var font = new Font("Segoe UI", headSize, headStyle, GraphicsUnit.Pixel))
+                        using (var brush = new SolidBrush(headColor))
                             g.DrawString(heading, font, brush, new RectangleF(frame.X, top, frame.Width, headHeight), format);
                         using (var brush = new SolidBrush(accent))
                             g.FillRectangle(brush, width / 2f - 40 * s, top + headHeight + gap / 2 - 2 * s, 80 * s, 4 * s);
@@ -200,7 +248,7 @@ namespace MultiCam
                             g.DrawString(text, font, Brushes.White, new RectangleF(frame.X, top + headHeight + gap, frame.Width, bodyHeight + 2), format);
                 }
             }
-            SetSlide(layer, heading.Length > 0 ? heading : "Announcement");
+            return layer;
         }
 
         void SetSlide(Bitmap layer, string name)
@@ -220,6 +268,7 @@ namespace MultiCam
                 if (slideLayer != null) slideLayer.Dispose();
                 slideLayer = null;
                 slideName = "";
+                announceHeading = null;
             }
         }
 
@@ -246,28 +295,62 @@ namespace MultiCam
             }
         }
 
-        public void ShowLower(int kind, string heading, string body)
+        public void ShowLower(int kind, string heading, string body, bool middle = false)
         {
             lock (gate)
             {
                 lowerKind = kind;
                 lowerHeading = (heading ?? "").Trim();
                 lowerBody = (body ?? "").Trim();
+                lowerMiddleNow = middle;
+                bool was = lowerOn;
                 lowerOn = lowerHeading.Length > 0 || lowerBody.Length > 0;
+                if (lowerOn && !was) StartLowerMove(true);
                 textDirty = true;
             }
         }
 
-        public void HideLower() { lock (gate) { lowerOn = false; textDirty = true; } }
+        public void HideLower()
+        {
+            lock (gate)
+            {
+                if (lowerOn) StartLowerMove(false);
+                lowerOn = false;
+                textDirty = true;
+            }
+        }
 
         public void ToggleLower()
         {
             lock (gate)
             {
-                if (lowerOn) lowerOn = false;
-                else if (lowerHeading.Length > 0 || lowerBody.Length > 0) lowerOn = true;
+                if (lowerOn) { StartLowerMove(false); lowerOn = false; }
+                else if (lowerHeading.Length > 0 || lowerBody.Length > 0) { StartLowerMove(true); lowerOn = true; }
                 textDirty = true;
             }
+        }
+
+        /// <summary>Moves the bar on screen between the bottom and the middle.</summary>
+        public void SetLowerMiddle(bool middle) { lock (gate) { lowerMiddleNow = middle; textDirty = true; } }
+
+        int LowerMs { get { return settings.AnimStyle == 0 ? 0 : settings.AnimMs; } }
+
+        /// <summary>How far the bar has come in: 0 is off the screen, 1 is fully there.</summary>
+        float LowerProgress()
+        {
+            int ms = LowerMs;
+            if (ms <= 0) return lowerIn ? 1f : 0f;
+            double t = (DateTime.UtcNow - lowerStart).TotalMilliseconds / ms;
+            return (float)(lowerIn ? Math.Min(1.0, t) : Math.Max(0.0, 1.0 - t));
+        }
+
+        /// <summary>Starts the bar coming in or going out, carrying on from wherever it has got to.</summary>
+        void StartLowerMove(bool coming)
+        {
+            float p = LowerProgress();
+            int ms = Math.Max(1, LowerMs);
+            lowerIn = coming;
+            lowerStart = DateTime.UtcNow.AddMilliseconds(-(coming ? p : 1 - p) * ms);
         }
 
         /// <summary>Call after the accent colour changed.</summary>
@@ -286,10 +369,13 @@ namespace MultiCam
             lock (gate)
             {
                 if (slideLayer != null && !black) g.DrawImageUnscaled(slideLayer, 0, 0);
-                if (lyricsOn || lowerOn)
+                float move = LowerProgress();
+                bool lowerShowing = lowerOn || move > 0f;
+                if (lyricsOn || lowerShowing)
                 {
                     if (textDirty) BuildText();
-                    if (textLayer != null) g.DrawImageUnscaled(textLayer, 0, 0);
+                    if (lyricsOn && lyricsLayer != null) g.DrawImageUnscaled(lyricsLayer, 0, 0);
+                    if (lowerShowing && lowerLayer != null) DrawLowerLayer(g, move);
                 }
                 if (timerOn && !black)
                 {
@@ -304,6 +390,25 @@ namespace MultiCam
             }
         }
 
+        void DrawLowerLayer(Graphics g, float p)
+        {
+            float e = 1f - (float)Math.Pow(1f - p, 3);          // eases to a stop
+            int style = settings.AnimStyle;
+            if (LowerMs <= 0) style = 0;
+            int dx = 0, dy = 0;
+            float alpha = 1f;
+            if (style == 1) dx = (int)(-(1f - e) * width);
+            else if (style == 2) dy = (int)((1f - e) * height * 0.4f);
+            else if (style == 3) alpha = e;
+            if (style == 2) alpha = Math.Min(1f, e * 1.6f);
+            if (alpha >= 0.999f) { g.DrawImageUnscaled(lowerLayer, dx, dy); return; }
+            using (var attributes = new ImageAttributes())
+            {
+                attributes.SetColorMatrix(new ColorMatrix { Matrix33 = alpha });
+                g.DrawImage(lowerLayer, new Rectangle(dx, dy, width, height), 0, 0, width, height, GraphicsUnit.Pixel, attributes);
+            }
+        }
+
         void BuildTimer()
         {
             int left = TimerLeftLocked();
@@ -314,7 +419,7 @@ namespace MultiCam
             timerShown = key;
             float s = height / 480f;
             float digitSize = (TimerSmall ? 40 : 110) * s, labelSize = (TimerSmall ? 15 : 30) * s;
-            Color accent = AccentColors[Math.Max(0, Math.Min(AccentColors.Length - 1, settings.AccentIndex))];
+            Color accent = AccentOf(settings);
             using (var scratch = new Bitmap(1, 1))
             using (var m = Graphics.FromImage(scratch))
             using (var digitFont = new Font("Segoe UI", digitSize, FontStyle.Bold, GraphicsUnit.Pixel))
@@ -388,17 +493,25 @@ namespace MultiCam
         void BuildText()
         {
             textDirty = false;
-            if (textLayer == null) textLayer = new Bitmap(width, height, PixelFormat.Format32bppPArgb);
-            using (var g = Graphics.FromImage(textLayer))
+            if (lyricsLayer == null) lyricsLayer = new Bitmap(width, height, PixelFormat.Format32bppPArgb);
+            if (lowerLayer == null) lowerLayer = new Bitmap(width, height, PixelFormat.Format32bppPArgb);
+            float s = height / 480f;
+            float bottom = height - 22 * s;
+            using (var g = Graphics.FromImage(lyricsLayer))
             {
                 g.Clear(Color.Transparent);
                 g.SmoothingMode = SmoothingMode.AntiAlias;
                 g.TextRenderingHint = TextRenderingHint.AntiAliasGridFit;
                 g.PixelOffsetMode = PixelOffsetMode.HighQuality;
-                float s = height / 480f;
-                float bottom = height - 22 * s;
                 if (lyricsOn && lyrics.Length > 0) bottom = DrawLyrics(g, s, bottom) - 12 * s;
-                if (lowerOn) DrawLower(g, s, bottom);
+            }
+            using (var g = Graphics.FromImage(lowerLayer))
+            {
+                g.Clear(Color.Transparent);
+                g.SmoothingMode = SmoothingMode.AntiAlias;
+                g.TextRenderingHint = TextRenderingHint.AntiAliasGridFit;
+                g.PixelOffsetMode = PixelOffsetMode.HighQuality;
+                if (lowerOn || LowerProgress() > 0f) DrawLower(g, s, bottom);
             }
         }
 
@@ -435,7 +548,7 @@ namespace MultiCam
 
         void DrawLower(Graphics g, float s, float bottom)
         {
-            Color accent = AccentColors[Math.Max(0, Math.Min(AccentColors.Length - 1, settings.AccentIndex))];
+            Color accent = AccentOf(settings);
             bool bar = lowerKind == 1;
             float margin = 22 * s, pad = 12 * s, stripe = 6 * s;
             float textLimit = width - 2 * margin - 2 * pad - stripe;
@@ -462,9 +575,11 @@ namespace MultiCam
                 float headingSize = 15 * s;
                 SizeF headingMeasured = SizeF.Empty;
                 string headingText = heading.ToUpperInvariant();
+                var headingStyle = FontStyle.Bold | (settings.BarHeadItalic ? FontStyle.Italic : 0) | (settings.BarHeadUnderline ? FontStyle.Underline : 0);
+                Color headingColor = settings.BarHeadColor >= 0 ? Settings.FromRgb(settings.BarHeadColor) : accent;
                 if (heading.Length > 0)
                 {
-                    using (var font = new Font("Segoe UI", headingSize, FontStyle.Bold, GraphicsUnit.Pixel))
+                    using (var font = new Font("Segoe UI", headingSize, headingStyle, GraphicsUnit.Pixel))
                         headingMeasured = g.MeasureString(headingText, font, (int)textLimit, format);
                 }
 
@@ -472,9 +587,10 @@ namespace MultiCam
                 float barWidth = bar ? width - 2 * margin : Math.Min(width - 2 * margin, Math.Max(150 * s, contentWidth + 2 * pad + stripe + 8 * s));
                 float barHeight = 2 * pad + bodyMeasured.Height + (heading.Length > 0 ? headingMeasured.Height + 2 * s : 0);
                 var rect = new RectangleF(margin, bottom - barHeight, barWidth, barHeight);
+                if (lowerMiddleNow) rect = new RectangleF((width - barWidth) / 2, (height - barHeight) / 2, barWidth, barHeight);
 
                 using (var path = RoundedRect(rect, 8 * s))
-                using (var fill = new SolidBrush(Color.FromArgb(224, 12, 16, 28)))
+                using (var fill = new SolidBrush(Color.FromArgb(settings.BarOpacity * 255 / 100, Settings.FromRgb(settings.BarColor))))
                 {
                     g.FillPath(fill, path);
                     var old = g.Clip;
@@ -487,9 +603,14 @@ namespace MultiCam
                 float y = rect.Y + pad;
                 if (heading.Length > 0)
                 {
-                    using (var font = new Font("Segoe UI", headingSize, FontStyle.Bold, GraphicsUnit.Pixel))
-                    using (var brush = new SolidBrush(accent))
-                        g.DrawString(headingText, font, brush, new RectangleF(x, y, textLimit, headingMeasured.Height), format);
+                    using (var font = new Font("Segoe UI", headingSize, headingStyle, GraphicsUnit.Pixel))
+                    using (var brush = new SolidBrush(headingColor))
+                    using (var centre = new StringFormat(format) { Alignment = settings.BarHeadCenter ? StringAlignment.Center : StringAlignment.Near })
+                    {
+                        // the wide bar is centred across the whole bar, the small one across its own text
+                        float w = settings.BarHeadCenter ? rect.Width - stripe - 2 * pad : textLimit;
+                        g.DrawString(headingText, font, brush, new RectangleF(x, y, Math.Min(w, textLimit), headingMeasured.Height), centre);
+                    }
                     y += headingMeasured.Height + 2 * s;
                 }
                 using (var font = new Font("Segoe UI", bodySize, single ? FontStyle.Bold : FontStyle.Regular, GraphicsUnit.Pixel))
@@ -517,8 +638,9 @@ namespace MultiCam
                 if (logoDraw != null) logoDraw.Dispose();
                 if (timerLayer != null) timerLayer.Dispose();
                 if (slideLayer != null) slideLayer.Dispose();
-                if (textLayer != null) textLayer.Dispose();
-                logoSource = null; logoDraw = null; textLayer = null;
+                if (lyricsLayer != null) lyricsLayer.Dispose();
+                if (lowerLayer != null) lowerLayer.Dispose();
+                logoSource = null; logoDraw = null; lyricsLayer = null; lowerLayer = null;
             }
         }
     }
