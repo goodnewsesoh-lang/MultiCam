@@ -97,12 +97,12 @@ namespace MultiCam
             {
                 if (heading.Length == 0) return;
                 announceCurrent = -1;
-                studio.Overlays.ShowAnnouncement(heading, "");
+                studio.Overlays.ShowAnnouncement(heading, "", settings.AnnounceSplit);
                 return;
             }
             i = Settings.Clamp(i, 0, announceParts.Count - 1);
             announceCurrent = i;
-            studio.Overlays.ShowAnnouncement(heading, announceParts[i]);
+            studio.Overlays.ShowAnnouncement(heading, announceParts[i], settings.AnnounceSplit);
         }
 
         void ShowTypedAnnouncement()
@@ -161,9 +161,11 @@ namespace MultiCam
             var flow = new Flow(body.X, y, body.Width);
             Chip(g, flow, "Announcement", slidesMode == 0, true, () => slidesMode = 0, null);
             Chip(g, flow, "Picture slides", slidesMode == 1, true, () => slidesMode = 1, null);
+            Chip(g, flow, "Beside camera", slidesMode == 2, true, () => slidesMode = 2, null);
             y = flow.Bottom + 10;
             if (slidesMode == 0) DrawAnnouncement(g, body, y);
-            else DrawPictureSlides(g, body, y);
+            else if (slidesMode == 1) DrawPictureSlides(g, body, y);
+            else DrawSplitSettings(g, body, y);
         }
 
         void DrawAnnouncement(Graphics g, Rectangle body, int y)
@@ -181,6 +183,12 @@ namespace MultiCam
                 c => { settings.AnnounceHeadColor = Settings.ToRgb(c); AnnouncementChanged(); }));
             ColorButton(g, flow, "Background", Settings.FromRgb(settings.AnnounceColor), () => PickColor(Settings.FromRgb(settings.AnnounceColor),
                 c => { settings.AnnounceColor = Settings.ToRgb(c); AnnouncementChanged(); }));
+            Chip(g, flow, "Beside camera", settings.AnnounceSplit, true, () =>
+            {
+                settings.AnnounceSplit = !settings.AnnounceSplit;
+                settings.Save();
+                layers.SetAnnouncementSplit(settings.AnnounceSplit);
+            }, null);
             y = flow.Bottom + 10;
 
             int see = 100 - settings.AnnounceOpacity;
@@ -216,6 +224,42 @@ namespace MultiCam
             }
             else if (onNow)
                 DrawText(g, "On screen now:  " + Shorten(layers.SlideName, 40), small, Theme.Good, new Rectangle(body.X, y, body.Width, 20), StringAlignment.Near);
+        }
+
+        void SplitChanged()
+        {
+            settings.Save();
+            studio.Overlays.RefreshAnnouncement();
+        }
+
+        void DrawSplitSettings(Graphics g, Rectangle body, int y)
+        {
+            var layers = studio.Overlays;
+            Section(g, body, ref y, "WORDS");
+            var flow = new Flow(body.X, y, body.Width);
+            Chip(g, flow, "Cover the screen", !settings.AnnounceSplit, true, () => { settings.AnnounceSplit = false; settings.Save(); layers.SetAnnouncementSplit(false); }, null);
+            Chip(g, flow, "Beside the camera", settings.AnnounceSplit, true, () => { settings.AnnounceSplit = true; settings.Save(); layers.SetAnnouncementSplit(true); }, null);
+            y = flow.Bottom + 14;
+
+            Section(g, body, ref y, "HOW MUCH OF THE SCREEN THE WORDS TAKE");
+            flow = new Flow(body.X, y, body.Width);
+            foreach (int percent in new[] { 35, 40, 50, 60 })
+            {
+                int p = percent;
+                Chip(g, flow, p + "%", settings.SplitPercent == p, true, () => { settings.SplitPercent = p; SplitChanged(); }, null);
+            }
+            y = flow.Bottom + 14;
+
+            Section(g, body, ref y, "THE CAMERA PICTURE");
+            flow = new Flow(body.X, y, body.Width);
+            Chip(g, flow, "Fill the space", !settings.SplitFit, true, () => { settings.SplitFit = false; SplitChanged(); }, null);
+            Chip(g, flow, "Whole picture", settings.SplitFit, true, () => { settings.SplitFit = true; SplitChanged(); }, null);
+            y = flow.Bottom + 14;
+
+            Paragraph(g, "Beside the camera: the words are on a coloured panel on the right and the camera that is on air stays on the left. "
+                + "You can still switch cameras. \"Fill the space\" cuts a little off the sides of the camera picture; \"Whole picture\" keeps all of it with black bars. "
+                + "The panel colour, see-through slider and heading style are the ones on the Announcement page. Bible verses can use it too (Bible tab).",
+                small, Theme.Muted, new Rectangle(body.X, y, body.Width, 130));
         }
 
         void DrawPictureSlides(Graphics g, Rectangle body, int y)

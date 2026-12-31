@@ -146,36 +146,52 @@ namespace MultiCam
                     int w = (int)(source.Width * scale), h = (int)(source.Height * scale);
                     g.DrawImage(source, (width - w) / 2, (height - h) / 2, w, h);
                 }
-                lock (gate) announceHeading = null;
+                lock (gate) { announceHeading = null; slideSplit = false; }
                 SetSlide(layer, System.IO.Path.GetFileNameWithoutExtension(path));
             }
         }
 
         string announceHeading, announceText;          // what the announcement on screen says (null: none)
+        bool announceSplit;                            // the announcement is beside the camera instead of covering it
+        bool slideSplit;                               // the slide on screen is beside the camera
 
         /// <summary>Shows an announcement: a heading and some words on a coloured background that can be see-through.</summary>
-        public void ShowAnnouncement(string heading, string text)
+        public void ShowAnnouncement(string heading, string text, bool split = false)
         {
             announceHeading = (heading ?? "").Trim();
             announceText = (text ?? "").Trim();
-            SetSlide(RenderAnnouncement(announceHeading, announceText), announceHeading.Length > 0 ? announceHeading : "Announcement");
+            announceSplit = split;
+            SetSlide(RenderAnnouncement(announceHeading, announceText, split), announceHeading.Length > 0 ? announceHeading : "Announcement");
+            lock (gate) slideSplit = split;
+        }
+
+        public bool SlideSplit { get { lock (gate) return slideLayer != null && slideSplit; } }
+
+        /// <summary>Changes a slide that is on screen between covering the camera and sitting beside it.</summary>
+        public void SetAnnouncementSplit(bool split)
+        {
+            string heading, text;
+            lock (gate) { if (slideLayer == null || announceHeading == null) return; heading = announceHeading; text = announceText; }
+            ShowAnnouncement(heading, text, split);
         }
 
         /// <summary>Draws the announcement again after its colours or heading style changed.</summary>
         public void RefreshAnnouncement()
         {
             string heading, text;
-            lock (gate) { if (slideLayer == null || announceHeading == null) return; heading = announceHeading; text = announceText; }
-            var layer = RenderAnnouncement(heading, text);
+            bool split;
+            lock (gate) { if (slideLayer == null || announceHeading == null) return; heading = announceHeading; text = announceText; split = announceSplit; }
+            var layer = RenderAnnouncement(heading, text, split);
             lock (gate)
             {
                 if (slideLayer == null || announceHeading == null) { layer.Dispose(); return; }
                 slideLayer.Dispose();
                 slideLayer = layer;
+                slideSplit = split;
             }
         }
 
-        Bitmap RenderAnnouncement(string heading, string text)
+        Bitmap RenderAnnouncement(string heading, string text, bool split)
         {
             var layer = new Bitmap(width, height, PixelFormat.Format32bppPArgb);
             Color accent = AccentOf(settings);
@@ -186,12 +202,16 @@ namespace MultiCam
                 g.TextRenderingHint = TextRenderingHint.AntiAliasGridFit;
                 g.Clear(Color.Transparent);
                 int alpha = settings.AnnounceOpacity * 255 / 100;
+                float s = height / 480f;
+                var panel = split ? new Rectangle(width - SplitPanelWidth, 0, SplitPanelWidth, height) : new Rectangle(0, 0, width, height);
                 if (alpha > 0)
                     using (var brush = new SolidBrush(Color.FromArgb(alpha, Settings.FromRgb(settings.AnnounceColor))))
-                        g.FillRectangle(brush, 0, 0, width, height);
-                float s = height / 480f;
-                float margin = 50 * s;
-                var frame = new RectangleF(margin, margin, width - 2 * margin, height - 2 * margin);
+                        g.FillRectangle(brush, panel);
+                if (split)
+                    using (var brush = new SolidBrush(accent))
+                        g.FillRectangle(brush, panel.X, 0, Math.Max(3, (int)(4 * s)), height);
+                float margin = (split ? 26 : 50) * s;
+                var frame = new RectangleF(panel.X + margin, margin, panel.Width - 2 * margin, height - 2 * margin);
                 using (var format = new StringFormat { Alignment = StringAlignment.Center, LineAlignment = StringAlignment.Center })
                 {
                     float headSize = heading.Length > 0 ? 44 * s : 0;
@@ -241,7 +261,7 @@ namespace MultiCam
                         using (var brush = new SolidBrush(headColor))
                             g.DrawString(heading, font, brush, new RectangleF(frame.X, top, frame.Width, headHeight), format);
                         using (var brush = new SolidBrush(accent))
-                            g.FillRectangle(brush, width / 2f - 40 * s, top + headHeight + gap / 2 - 2 * s, 80 * s, 4 * s);
+                            g.FillRectangle(brush, frame.X + frame.Width / 2f - 40 * s, top + headHeight + gap / 2 - 2 * s, 80 * s, 4 * s);
                     }
                     if (text.Length > 0)
                         using (var font = new Font("Segoe UI", bodySize, FontStyle.Regular, GraphicsUnit.Pixel))
@@ -364,11 +384,15 @@ namespace MultiCam
         // ---------------------------------------------------------------- drawing
 
         /// <summary>Draws everything onto the finished camera picture. The logo goes away on the black screen.</summary>
-        public void Draw(Graphics g, bool black)
+        public void Draw(Graphics g, bool black, Bitmap camera = null)
         {
             lock (gate)
             {
-                if (slideLayer != null && !black) g.DrawImageUnscaled(slideLayer, 0, 0);
+                if (slideLayer != null && !black)
+                {
+                    if (slideSplit && camera != null) DrawSplitCamera(g, camera);
+                    g.DrawImageUnscaled(slideLayer, 0, 0);
+                }
                 float move = LowerProgress();
                 bool lowerShowing = lowerOn || move > 0f;
                 if (lyricsOn || lowerShowing)
@@ -387,6 +411,28 @@ namespace MultiCam
                     if (logoDirty) BuildLogo();
                     if (logoDraw != null) g.DrawImageUnscaled(logoDraw, logoX, logoY);
                 }
+            }
+        }
+
+        int SplitPanelWidth { get { return width * Settings.Clamp(settings.SplitPercent, 30, 70) / 100; } }
+
+        /// <summary>Camera picture on the left of the screen, shrunk to leave room for the slide on the right.</summary>
+        void DrawSplitCamera(Graphics g, Bitmap camera)
+        {
+            int cameraWidth = width - SplitPanelWidth;
+            g.FillRectangle(Brushes.Black, 0, 0, cameraWidth, height);
+            if (settings.SplitFit)
+            {
+                float scale = cameraWidth / (float)width;
+                int h = (int)(height * scale);
+                g.InterpolationMode = InterpolationMode.Bilinear;
+                g.DrawImage(camera, new Rectangle(0, (height - h) / 2, cameraWidth, h), 0, 0, width, height, GraphicsUnit.Pixel);
+            }
+            else
+            {
+                // fill the space: the middle of the picture, the sides are cut off
+                int sourceX = (width - cameraWidth) / 2;
+                g.DrawImage(camera, new Rectangle(0, 0, cameraWidth, height), sourceX, 0, cameraWidth, height, GraphicsUnit.Pixel);
             }
         }
 
@@ -586,8 +632,14 @@ namespace MultiCam
                 float contentWidth = Math.Max(bodyMeasured.Width, headingMeasured.Width);
                 float barWidth = bar ? width - 2 * margin : Math.Min(width - 2 * margin, Math.Max(150 * s, contentWidth + 2 * pad + stripe + 8 * s));
                 float barHeight = 2 * pad + bodyMeasured.Height + (heading.Length > 0 ? headingMeasured.Height + 2 * s : 0);
+                bool centred = lowerMiddleNow;      // bottom middle: the stripe runs along the bottom and the words are centred
+                if (centred)
+                {
+                    if (!bar) barWidth = Math.Min(width - 2 * margin, Math.Max(150 * s, contentWidth + 2 * pad + 8 * s));
+                    barHeight += stripe;
+                }
                 var rect = new RectangleF(margin, bottom - barHeight, barWidth, barHeight);
-                if (lowerMiddleNow) rect = new RectangleF((width - barWidth) / 2, (height - barHeight) / 2, barWidth, barHeight);
+                if (centred) rect = new RectangleF((width - barWidth) / 2, bottom - barHeight, barWidth, barHeight);
 
                 using (var path = RoundedRect(rect, 8 * s))
                 using (var fill = new SolidBrush(Color.FromArgb(settings.BarOpacity * 255 / 100, Settings.FromRgb(settings.BarColor))))
@@ -595,26 +647,32 @@ namespace MultiCam
                     g.FillPath(fill, path);
                     var old = g.Clip;
                     g.SetClip(path, CombineMode.Intersect);
-                    using (var brush = new SolidBrush(accent)) g.FillRectangle(brush, rect.X, rect.Y, stripe, rect.Height);
+                    using (var brush = new SolidBrush(accent))
+                    {
+                        if (centred) g.FillRectangle(brush, rect.X, rect.Bottom - stripe, rect.Width, stripe);
+                        else g.FillRectangle(brush, rect.X, rect.Y, stripe, rect.Height);
+                    }
                     g.Clip = old;
                 }
 
-                float x = rect.X + stripe + pad;
+                float x = centred ? rect.X + pad : rect.X + stripe + pad;
+                float textWidth = centred ? rect.Width - 2 * pad : textLimit;
                 float y = rect.Y + pad;
                 if (heading.Length > 0)
                 {
                     using (var font = new Font("Segoe UI", headingSize, headingStyle, GraphicsUnit.Pixel))
                     using (var brush = new SolidBrush(headingColor))
-                    using (var centre = new StringFormat(format) { Alignment = settings.BarHeadCenter ? StringAlignment.Center : StringAlignment.Near })
+                    using (var centre = new StringFormat(format) { Alignment = (settings.BarHeadCenter || centred) ? StringAlignment.Center : StringAlignment.Near })
                     {
                         // the wide bar is centred across the whole bar, the small one across its own text
-                        float w = settings.BarHeadCenter ? rect.Width - stripe - 2 * pad : textLimit;
+                        float w = centred ? textWidth : settings.BarHeadCenter ? rect.Width - stripe - 2 * pad : textLimit;
                         g.DrawString(headingText, font, brush, new RectangleF(x, y, Math.Min(w, textLimit), headingMeasured.Height), centre);
                     }
                     y += headingMeasured.Height + 2 * s;
                 }
                 using (var font = new Font("Segoe UI", bodySize, single ? FontStyle.Bold : FontStyle.Regular, GraphicsUnit.Pixel))
-                    g.DrawString(body, font, Brushes.White, new RectangleF(x, y, textLimit, bodyMeasured.Height + 2), format);
+                using (var bodyFormat = new StringFormat(format) { Alignment = centred ? StringAlignment.Center : StringAlignment.Near })
+                    g.DrawString(body, font, Brushes.White, new RectangleF(x, y, centred ? textWidth : textLimit, bodyMeasured.Height + 2), bodyFormat);
             }
         }
 

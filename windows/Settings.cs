@@ -33,6 +33,9 @@ namespace MultiCam
 
         // announcement slide
         public int AnnounceColor = 0x141C38;          // RGB
+        public int SplitPercent = 50;                 // beside the camera: how much of the screen the text takes (30 to 70)
+        public bool SplitFit;                         // beside the camera: show the whole camera picture (with bars) instead of filling the space
+        public bool AnnounceSplit;                    // the announcement sits beside the camera
         public int AnnounceOpacity = 100;             // percent, less than 100 lets the camera show through
         public int AnnounceHeadColor = -1;            // -1 = same as the accent
         public bool AnnounceHeadItalic, AnnounceHeadUnderline;
@@ -94,6 +97,9 @@ namespace MultiCam
                             case "announceheadcolor": if (n != int.MinValue) s.AnnounceHeadColor = n < 0 ? -1 : n & 0xFFFFFF; break;
                             case "announceheaditalic": s.AnnounceHeadItalic = on; break;
                             case "announceheadunderline": s.AnnounceHeadUnderline = on; break;
+                            case "splitpercent": if (n != int.MinValue) s.SplitPercent = Clamp(n, 30, 70); break;
+                            case "splitfit": s.SplitFit = on; break;
+                            case "announcesplit": s.AnnounceSplit = on; break;
                             case "transition": if (n != int.MinValue) { s.Transition = Clamp(n, 0, 6); s.Fade = s.Transition != 0; } break;
                             case "transitionms": if (n != int.MinValue) s.TransitionMs = Clamp(n, 100, 3000); break;
                         }
@@ -141,6 +147,9 @@ namespace MultiCam
                     "announceheadcolor=" + AnnounceHeadColor,
                     "announceheaditalic=" + (AnnounceHeadItalic ? "1" : "0"),
                     "announceheadunderline=" + (AnnounceHeadUnderline ? "1" : "0"),
+                    "splitpercent=" + SplitPercent,
+                    "splitfit=" + (SplitFit ? "1" : "0"),
+                    "announcesplit=" + (AnnounceSplit ? "1" : "0"),
                     "transition=" + Transition,
                     "transitionms=" + TransitionMs });
             }

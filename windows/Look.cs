@@ -93,10 +93,10 @@ namespace MultiCam
             Chip(g, flow, "Same as stripe", settings.BarHeadColor < 0, true, () => { settings.BarHeadColor = -1; BarLookChanged(); }, null);
             y = flow.Bottom + 12;
 
-            Section(g, body, ref y, "LOWER THIRD POSITION   (the scripture bar stays at the bottom)");
+            Section(g, body, ref y, "LOWER THIRD POSITION   (the scripture bar stays at the bottom left)");
             flow = new Flow(body.X, y, body.Width);
-            Chip(g, flow, "Bottom", !settings.LowerMiddle, true, () => SetMiddle(false), null);
-            Chip(g, flow, "Middle of the screen", settings.LowerMiddle, true, () => SetMiddle(true), null);
+            Chip(g, flow, "Bottom left", !settings.LowerMiddle, true, () => SetMiddle(false), null);
+            Chip(g, flow, "Bottom middle", settings.LowerMiddle, true, () => SetMiddle(true), null);
             y = flow.Bottom + 12;
 
             Section(g, body, ref y, "WHEN THE BAR COMES AND GOES");

@@ -738,7 +738,7 @@ namespace MultiCam
                      new Rectangle(body.X, y, body.Width, 18), StringAlignment.Near);
             y += 24;
 
-            int controlsHeight = 112;
+            int controlsHeight = 152;
             int remaining = body.Bottom - y - controlsHeight;
             int resultsHeight = bibleResults.Count > 0 ? Math.Max(60, remaining * 36 / 100) : (bibleMessage.Length > 0 ? 24 : 0);
             if (bibleResults.Count > 0)
@@ -788,6 +788,12 @@ namespace MultiCam
                 new[] { Theme.Accent, mine ? Theme.Live : Theme.Chip },
                 new Action[] { () => ShowScripture(version), layers.ToggleLower },
                 new[] { selectFrom > 0, layers.LowerHeading.Length > 0 || layers.LowerBody.Length > 0 });
+            bool slideOn = layers.SlideVisible;
+            ButtonRow(g, new Rectangle(area.X, buttons.Bottom + 8, area.Width, 38),
+                new[] { "Full screen", "Beside camera", slideOn ? "Hide it" : "Nothing shown" },
+                new[] { Theme.Accent, Theme.Accent, slideOn ? Theme.Live : Theme.Chip },
+                new Action[] { () => ShowScriptureSlide(version, false), () => ShowScriptureSlide(version, true), layers.HideSlide },
+                new[] { selectFrom > 0, selectFrom > 0, slideOn });
         }
 
         string SelectionTitle(BibleVersion version)
@@ -914,6 +920,22 @@ namespace MultiCam
             if (selectFrom <= 0) return;
             int last = version.Verse[passageStart + passageLength - 1];
             selectTo = Settings.Clamp(selectTo + by, selectFrom, last);
+        }
+
+        /// <summary>The verse as a full screen slide, or on a panel beside the camera.</summary>
+        void ShowScriptureSlide(BibleVersion version, bool beside)
+        {
+            if (selectFrom <= 0 || passageStart < 0) return;
+            var text = new System.Text.StringBuilder();
+            for (int i = 0; i < passageLength; i++)
+            {
+                int verse = version.Verse[passageStart + i];
+                if (verse < selectFrom || verse > selectTo) continue;
+                if (text.Length > 0) text.Append(' ');
+                if (selectTo > selectFrom) text.Append(verse).Append(' ');
+                text.Append(version.Text[passageStart + i]);
+            }
+            studio.Overlays.ShowAnnouncement(SelectionTitle(version), text.ToString(), beside);
         }
 
         void ShowScripture(BibleVersion version)

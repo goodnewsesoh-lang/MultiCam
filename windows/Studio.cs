@@ -534,7 +534,7 @@ namespace MultiCam
                         using (var g = Graphics.FromImage(composed))
                         {
                             g.DrawImageUnscaled(output, 0, 0);
-                            Overlays.Draw(g, blackNow);
+                            Overlays.Draw(g, blackNow, output);
                         }
 
                         if (camera != IntPtr.Zero)

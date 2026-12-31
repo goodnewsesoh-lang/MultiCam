@@ -248,9 +248,25 @@ namespace MultiCam
                         Check(log, Wait(() => !IsMagenta(studio.SampleOutput(32, 452)), 6), "lower third can fade out");
                         settings.AnimStyle = 0;
                         layers.ShowLower(0, "TESTIMONY", "Sister Grace", true);
-                        Check(log, Wait(() => IsMagenta(studio.SampleOutput(260, 272)) && !IsMagenta(studio.SampleOutput(32, 452)), 5), "lower third can sit in the middle");
+                        Check(log, Wait(() => IsMagenta(studio.SampleOutput(260, 446)) && !IsMagenta(studio.SampleOutput(32, 452)), 5), "lower third can sit at the bottom middle");
+                        Check(log, Wait(() => { var c = studio.SampleOutput(320, 455); return c.B > 200 && c.R < 140 && !IsMagenta(c); }, 5), "bottom middle bar has its stripe along the bottom edge");
                         layers.HideLower();
-                        Check(log, Wait(() => !IsMagenta(studio.SampleOutput(260, 272)), 5), "middle lower third hides");
+                        Check(log, Wait(() => !IsMagenta(studio.SampleOutput(260, 446)), 5), "bottom middle lower third hides");
+
+                        // ----- words beside the camera
+                        settings.AnnounceOpacity = 100; settings.AnnounceColor = 0xFF00FF; settings.SplitPercent = 50; settings.SplitFit = false;
+                        layers.ShowAnnouncement("Psalm 23:1", "The Lord is my shepherd; I shall not want.", true);
+                        Check(log, Wait(() => IsMagenta(studio.SampleOutput(600, 470)) && Dominant(studio) == 2, 5), "words sit on the right, camera stays on the left");
+                        Check(log, Wait(() => { var c = studio.SampleOutput(160, 240); return c.R > 200 && c.G > 200 && c.B > 200; }, 5), "the camera is cropped to fill the left side");
+                        settings.SplitFit = true;
+                        layers.RefreshAnnouncement();
+                        Check(log, Wait(() => { var c = studio.SampleOutput(160, 40); return MaxChannel(c) < 30; }, 5), "whole camera picture shows with black bars");
+                        studio.Select(green);
+                        Check(log, Wait(() => ColorOf(Rgb(studio.SampleOutput(10, 240))) == 1 || ColorOf(Rgb(studio.SampleOutput(160, 130))) == 1, 5), "another camera can be switched in beside the words");
+                        studio.Select(blue);
+                        settings.SplitFit = false; settings.AnnounceColor = 0x141C38;
+                        layers.HideSlide();
+                        Check(log, Wait(() => !IsMagenta(studio.SampleOutput(600, 470)) && Dominant(studio) == 2, 5), "split screen ends and the camera fills the picture again");
                         settings.BarColor = 0x0C101C; settings.BarOpacity = 88; settings.AnimStyle = 1; settings.AnimMs = 450;
 
                         // ----- more ways of switching cameras, with a speed
