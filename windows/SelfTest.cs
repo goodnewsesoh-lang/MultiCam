@@ -113,6 +113,13 @@ namespace MultiCam
                         Check(log, Wait(() => !IsYellow(studio.SampleOutput(60, 420)), 5), "logo can be switched off");
                         settings.LogoOn = true; settings.LogoCorner = 1; layers.LogoChanged();
 
+                        // a second logo in another corner
+                        settings.Logo2Name = logoName; settings.Logo2Corner = 0; settings.Logo2Size = 14; settings.Logo2Opacity = 100; settings.Logo2On = true;
+                        layers.LogoChanged();
+                        Check(log, Wait(() => IsYellow(studio.SampleOutput(50, 50)) && IsYellow(studio.SampleOutput(580, 60)), 5), "a second logo shows in another corner");
+                        settings.Logo2On = false;
+                        Check(log, Wait(() => !IsYellow(studio.SampleOutput(50, 50)) && IsYellow(studio.SampleOutput(580, 60)), 5), "the second logo can be switched off on its own");
+
                         // the imitation phones draw a little text of their own, so compare with what is there at the start
                         int baseLyrics = CountWhite(studio, 60, 330, 580, 465);
                         int baseLyricsLow = CountWhite(studio, 330, 400, 580, 465);
@@ -254,20 +261,53 @@ namespace MultiCam
                         Check(log, Wait(() => !IsMagenta(studio.SampleOutput(260, 446)), 5), "bottom middle lower third hides");
 
                         // ----- words beside the camera
-                        settings.AnnounceOpacity = 100; settings.AnnounceColor = 0xFF00FF; settings.SplitPercent = 50; settings.SplitFit = false;
+                        settings.AnnounceOpacity = 100; settings.AnnounceColor = 0xFF00FF; settings.SplitCamPercent = 24; settings.SplitFit = false;
                         layers.ShowAnnouncement("Psalm 23:1", "The Lord is my shepherd; I shall not want.", true);
                         Check(log, Wait(() => IsMagenta(studio.SampleOutput(600, 470)) && Dominant(studio) == 2, 5), "words sit on the right, camera stays on the left");
-                        Check(log, Wait(() => { var c = studio.SampleOutput(160, 240); return c.R > 200 && c.G > 200 && c.B > 200; }, 5), "the camera is cropped to fill the left side");
+                        Check(log, Wait(() => { var c = studio.SampleOutput(103, 177); return c.R > 200 && c.G > 200 && c.B > 200; }, 5), "the camera is cropped to fill its window");
                         settings.SplitFit = true;
                         layers.RefreshAnnouncement();
-                        Check(log, Wait(() => { var c = studio.SampleOutput(160, 40); return MaxChannel(c) < 30; }, 5), "whole camera picture shows with black bars");
+                        Check(log, Wait(() => { var c = studio.SampleOutput(103, 58); return MaxChannel(c) < 30; }, 5), "whole camera picture shows with black bars");
                         studio.Select(green);
-                        Check(log, Wait(() => ColorOf(Rgb(studio.SampleOutput(10, 240))) == 1 || ColorOf(Rgb(studio.SampleOutput(160, 130))) == 1, 5), "another camera can be switched in beside the words");
+                        Check(log, Wait(() => ColorOf(Rgb(studio.SampleOutput(103, 110))) == 1, 5), "another camera can be switched in beside the words");
                         studio.Select(blue);
                         settings.SplitFit = false; settings.AnnounceColor = 0x141C38;
                         layers.HideSlide();
                         Check(log, Wait(() => !IsMagenta(studio.SampleOutput(600, 470)) && Dominant(studio) == 2, 5), "split screen ends and the camera fills the picture again");
                         settings.BarColor = 0x0C101C; settings.BarOpacity = 88; settings.AnimStyle = 1; settings.AnimMs = 450;
+
+                        // heading below the words, verse numbers, split logos
+                        settings.AnnounceColor = 0x141C38; settings.AnnounceOpacity = 100; settings.AnimStyle = 0;
+                        settings.SplitLogoA = logoName; settings.SplitLogoB = logoName; settings.SplitLogoHeight = 14;
+                        layers.LogoChanged();
+                        layers.ShowAnnouncement("Psalm 23", "\u00011\u0002The Lord is my shepherd. \u00012\u0002He leadeth me.", true);
+                        Check(log, Wait(() => AnyColour(studio, 0, 330, 640, 470, IsYellow), 5), "the two logos show along the bottom of the split screen");
+                        layers.HideSlide();
+                        Check(log, Wait(() => !AnyColour(studio, 0, 330, 640, 470, IsYellow), 5), "split logos go away with the split screen");
+
+                        // new bar styles
+                        settings.AnimStyle = 0; settings.TagColor = 0xFF00FF; settings.HighlightColor = 0xFFE600;
+                        layers.ShowLower(2, "THE MESSAGE", "MESSAGE", false);
+                        Check(log, Wait(() => AnyColour(studio, 0, 330, 400, 470, IsMagenta), 5), "box and tag shows the coloured tag");
+                        layers.HideLower();
+                        Check(log, Wait(() => !AnyColour(studio, 0, 330, 400, 470, IsMagenta), 5), "box and tag hides");
+                        layers.ShowLower(3, "ALTAR CALL INFORMATION:", "Please write to [[help@church.org]] before Sunday", false);
+                        Check(log, Wait(() => AnyColour(studio, 0, 300, 640, 470, IsMagenta), 5), "info bar shows its coloured tab");
+                        Check(log, Wait(() => AnyColour(studio, 0, 300, 640, 470, IsYellow), 5), "info bar colours a marked word");
+                        layers.HideLower();
+                        Check(log, Wait(() => !AnyColour(studio, 0, 300, 640, 470, IsMagenta), 5), "info bar hides");
+
+                        // cameras side by side
+                        settings.MultiCount = 3;
+                        settings.MultiSlot[0] = red.Slot; settings.MultiSlot[1] = green.Slot; settings.MultiSlot[2] = blue.Slot;
+                        for (int w = 0; w < 3; w++) { settings.MultiZoom[w] = 100; settings.MultiPanX[w] = 0; settings.MultiPanY[w] = 0; }
+                        studio.MultiOn = true;
+                        Check(log, Wait(() => ColorOf(Rgb(studio.SampleOutput(119, 60))) == 0 && ColorOf(Rgb(studio.SampleOutput(332, 60))) == 1 && ColorOf(Rgb(studio.SampleOutput(545, 60))) == 2, 6), "three cameras show side by side, live");
+                        settings.MultiZoom[0] = 300;
+                        Check(log, Wait(() => { var c = studio.SampleOutput(119, 60); return c.R > 200 && c.G > 200 && c.B > 200; }, 5), "a side by side window can be zoomed in");
+                        studio.MultiOn = false;
+                        Check(log, Wait(() => Dominant(studio) == 2, 5), "going back from side by side shows the camera again");
+                        settings.MultiZoom[0] = 100;
 
                         // ----- more ways of switching cameras, with a speed
                         studio.Transition = 3; studio.TransitionMs = 1500;
@@ -419,6 +459,14 @@ namespace MultiCam
         static int Dominant(Studio studio)
         {
             return ColorOf(Rgb(studio.SampleOutput(40, 40)));
+        }
+
+        static bool AnyColour(Studio studio, int x1, int y1, int x2, int y2, Func<Color, bool> test)
+        {
+            for (int y = y1; y < y2; y += 2)
+                for (int x = x1; x < x2; x += 2)
+                    if (test(studio.SampleOutput(x, y))) return true;
+            return false;
         }
 
         static int MaxChannel(Color c) { return Math.Max(c.R, Math.Max(c.G, c.B)); }

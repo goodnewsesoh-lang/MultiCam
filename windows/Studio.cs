@@ -118,6 +118,27 @@ namespace MultiCam
             }
         }
 
+        /// <summary>Fills the area with the middle of the picture, optionally zoomed in and moved. Zoom is in percent (100 = no zoom); pan is -100 to 100.</summary>
+        public bool DrawCrop(Graphics g, Rectangle area, int zoom, int panX, int panY)
+        {
+            lock (frameLock)
+            {
+                if (frame == null) return false;
+                double wanted = (double)area.Width / area.Height, have = (double)frame.Width / frame.Height;
+                double sw, sh;
+                if (have > wanted) { sh = frame.Height; sw = sh * wanted; }
+                else { sw = frame.Width; sh = sw / wanted; }
+                double z = Math.Max(100, Math.Min(300, zoom)) / 100.0;
+                sw /= z; sh /= z;
+                double room = (frame.Width - sw) / 2, roomY = (frame.Height - sh) / 2;
+                double cx = frame.Width / 2.0 + Math.Max(-100, Math.Min(100, panX)) / 100.0 * room;
+                double cy = frame.Height / 2.0 + Math.Max(-100, Math.Min(100, panY)) / 100.0 * roomY;
+                var source = new RectangleF((float)(cx - sw / 2), (float)(cy - sh / 2), (float)sw, (float)sh);
+                g.DrawImage(frame, area, source.X, source.Y, source.Width, source.Height, GraphicsUnit.Pixel);
+                return true;
+            }
+        }
+
         public static Rectangle Fit(Size source, Rectangle area)
         {
             double scale = Math.Min((double)area.Width / source.Width, (double)area.Height / source.Height);
@@ -158,6 +179,9 @@ namespace MultiCam
         readonly Bitmap output;       // the camera picture only
         readonly Bitmap composed;     // camera picture plus logo and graphics: what EasyWorship, recordings and snapshots get
         public readonly Overlays Overlays;
+        readonly Settings settings;
+        /// <summary>Two or three cameras side by side (set up in Settings.Multi...) instead of the single camera on air.</summary>
+        public volatile bool MultiOn;
         readonly Bitmap fadeFrom;
         IntPtr camera = IntPtr.Zero;
         IntPtr sendBuffer;
@@ -169,7 +193,8 @@ namespace MultiCam
         {
             Width = width;
             Height = height;
-            Overlays = new Overlays(width, height, settings ?? new Settings());
+            this.settings = settings ?? new Settings();
+            Overlays = new Overlays(width, height, this.settings);
             Profiles = new ProfileStore(System.IO.Path.Combine(Settings.DataFolder, "cameras.txt"));
             Messages = new MessageCenter(this, Settings.DataFolder);
             output = new Bitmap(width, height, PixelFormat.Format24bppRgb);
@@ -433,6 +458,28 @@ namespace MultiCam
             }
         }
 
+        /// <summary>Two or three cameras side by side, each cropped and zoomed as set, with the logos along the bottom.</summary>
+        void DrawMulti(Graphics g, Phone[] chosen)
+        {
+            g.Clear(Settings.FromRgb(settings.MultiColor));
+            int count = Math.Max(2, Math.Min(3, settings.MultiCount));
+            float gap = Width * 0.02f, total = Width * 0.92f;
+            float w = (total - gap * (count - 1)) / count;
+            float x0 = Width * 0.04f, y = Height * 0.07f, h = Height * 0.70f;
+            for (int i = 0; i < count; i++)
+            {
+                var area = new Rectangle((int)(x0 + i * (w + gap)), (int)y, (int)w, (int)h);
+                g.FillRectangle(Brushes.Black, area);
+                var phone = chosen[i];
+                if (phone != null) phone.DrawCrop(g, area, settings.MultiZoom[i], settings.MultiPanX[i], settings.MultiPanY[i]);
+            }
+            Overlays.DrawBottomLogos(g, new Rectangle(0, (int)(Height * 0.80), Width, (int)(Height * 0.17)));
+            string footer = settings.MultiFooter ?? "";
+            if (footer.Length > 0)
+                using (var font = new Font("Segoe UI", Height / 480f * 14, FontStyle.Bold, GraphicsUnit.Pixel))
+                    g.DrawString(footer, font, Brushes.White, x0, Height * 0.915f);
+        }
+
         void MixLoop()
         {
             Phone shown = null;               // null means black
@@ -447,6 +494,15 @@ namespace MultiCam
                     Phone wanted;
                     bool blackNow;
                     lock (Sync) { blackNow = black; wanted = black ? null : program; }
+                    bool multiNow = MultiOn && !blackNow;
+                    var multiPhones = new Phone[3];
+                    if (multiNow)
+                        lock (Sync)
+                            for (int i = 0; i < 3; i++)
+                            {
+                                int slot = settings.MultiSlot[i];
+                                multiPhones[i] = slot == 0 ? null : phones.Find(p => p.Slot == slot);
+                            }
                     // Keep the old picture until the new camera has one to show.
                     if (wanted != null && !wanted.HasFrame) wanted = shown;
 
@@ -465,8 +521,10 @@ namespace MultiCam
                             shown = wanted;
                         }
 
+                        if (multiNow) fadeClock.Reset();
+
                         // A removed camera has no picture: hold the last output.
-                        if (shown == null || shown.HasFrame)
+                        if (shown == null || shown.HasFrame || multiNow)
                         {
                             float t = 1f;                      // how far the change has got, 0 to 1
                             if (fadeClock.IsRunning)
@@ -474,7 +532,7 @@ namespace MultiCam
                                 t = (float)fadeClock.ElapsedMilliseconds / duration;
                                 if (t >= 1f) { fadeClock.Reset(); t = 1f; }
                             }
-                            bool changing = fadeClock.IsRunning;
+                            bool changing = fadeClock.IsRunning && !multiNow;
                             int shift = (int)(t * Width);
 
                             using (var g = Graphics.FromImage(output))
@@ -482,7 +540,8 @@ namespace MultiCam
                                 g.InterpolationMode = InterpolationMode.Bilinear;
                                 g.PixelOffsetMode = PixelOffsetMode.Half;
                                 g.Clear(Color.Black);
-                                if (changing && kind == 5)
+                                if (multiNow) DrawMulti(g, multiPhones);
+                                else if (changing && kind == 5)
                                 {
                                     // the new picture pushes the old one out to the left
                                     if (shown != null) shown.Draw(g, new Rectangle(Width - shift, 0, Width, Height));

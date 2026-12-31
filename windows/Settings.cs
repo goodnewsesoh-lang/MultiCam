@@ -33,8 +33,29 @@ namespace MultiCam
 
         // announcement slide
         public int AnnounceColor = 0x141C38;          // RGB
-        public int SplitPercent = 50;                 // beside the camera: how much of the screen the text takes (30 to 70)
-        public bool SplitFit;                         // beside the camera: show the whole camera picture (with bars) instead of filling the space
+        public int SplitCamPercent = 24;              // beside the camera: width of the camera window, percent of the picture (15 to 40)
+        public bool SplitFit;                         // beside the camera: show the whole camera picture (with bars) instead of filling the window
+        public string SplitLogoA = "", SplitLogoB = "";   // the two logos along the bottom of the beside-camera screen
+        public int SplitLogoHeight = 14;              // percent of the picture height
+        public int HeadPos;                           // reference / heading line on the announcement: 0 above the words, 1 below them
+        public int VerseNumColor = 0xF4B830;          // RGB of the verse numbers
+        public int HighlightColor = 0xF4B830;         // RGB of emails and [[marked]] words in the bars
+        public int TagColor = 0xF4B830;               // RGB of the small tag under the box, and of the tab of the info bar
+
+        // second logo (in another corner)
+        public string Logo2Name = "";
+        public int Logo2Corner = 0;
+        public int Logo2Size = 14;
+        public int Logo2Opacity = 100;
+        public bool Logo2On = true;
+
+        // two or three cameras side by side
+        public int MultiCount = 3;
+        public int[] MultiSlot = new int[3];          // which phone is in each window (0 none)
+        public int[] MultiZoom = { 100, 100, 100 };   // percent
+        public int[] MultiPanX = new int[3], MultiPanY = new int[3];   // -100 to 100
+        public int MultiColor = 0x080A12;             // RGB of the background
+        public string MultiFooter = "";               // small words at the bottom left
         public bool AnnounceSplit;                    // the announcement sits beside the camera
         public int AnnounceOpacity = 100;             // percent, less than 100 lets the camera show through
         public int AnnounceHeadColor = -1;            // -1 = same as the accent
@@ -97,7 +118,37 @@ namespace MultiCam
                             case "announceheadcolor": if (n != int.MinValue) s.AnnounceHeadColor = n < 0 ? -1 : n & 0xFFFFFF; break;
                             case "announceheaditalic": s.AnnounceHeadItalic = on; break;
                             case "announceheadunderline": s.AnnounceHeadUnderline = on; break;
-                            case "splitpercent": if (n != int.MinValue) s.SplitPercent = Clamp(n, 30, 70); break;
+                            case "splitcam": if (n != int.MinValue) s.SplitCamPercent = Clamp(n, 15, 40); break;
+                            case "splitlogoa": s.SplitLogoA = value; break;
+                            case "splitlogob": s.SplitLogoB = value; break;
+                            case "splitlogoheight": if (n != int.MinValue) s.SplitLogoHeight = Clamp(n, 6, 30); break;
+                            case "headpos": s.HeadPos = n == 1 ? 1 : 0; break;
+                            case "versenumcolor": if (n >= 0) s.VerseNumColor = n & 0xFFFFFF; break;
+                            case "highlightcolor": if (n >= 0) s.HighlightColor = n & 0xFFFFFF; break;
+                            case "tagcolor": if (n >= 0) s.TagColor = n & 0xFFFFFF; break;
+                            case "logo2name": s.Logo2Name = value; break;
+                            case "logo2corner": if (n != int.MinValue) s.Logo2Corner = Clamp(n, 0, 3); break;
+                            case "logo2size": if (n != int.MinValue) s.Logo2Size = Clamp(n, 5, 40); break;
+                            case "logo2opacity": if (n != int.MinValue) s.Logo2Opacity = Clamp(n, 20, 100); break;
+                            case "logo2on": s.Logo2On = value != "0"; break;
+                            case "multicount": if (n != int.MinValue) s.MultiCount = Clamp(n, 2, 3); break;
+                            case "multicolor": if (n >= 0) s.MultiColor = n & 0xFFFFFF; break;
+                            case "multifooter": s.MultiFooter = value; break;
+                            case "multiwindows":
+                                {
+                                    // slot,zoom,panx,pany;slot,zoom,panx,pany;...
+                                    var windows = value.Split(';');
+                                    for (int w = 0; w < 3 && w < windows.Length; w++)
+                                    {
+                                        var f = windows[w].Split(',');
+                                        if (f.Length < 4) continue;
+                                        s.MultiSlot[w] = Clamp(ToInt(f[0], 0), 0, 99);
+                                        s.MultiZoom[w] = Clamp(ToInt(f[1], 100), 100, 300);
+                                        s.MultiPanX[w] = Clamp(ToInt(f[2], 0), -100, 100);
+                                        s.MultiPanY[w] = Clamp(ToInt(f[3], 0), -100, 100);
+                                    }
+                                    break;
+                                }
                             case "splitfit": s.SplitFit = on; break;
                             case "announcesplit": s.AnnounceSplit = on; break;
                             case "transition": if (n != int.MinValue) { s.Transition = Clamp(n, 0, 6); s.Fade = s.Transition != 0; } break;
@@ -147,7 +198,26 @@ namespace MultiCam
                     "announceheadcolor=" + AnnounceHeadColor,
                     "announceheaditalic=" + (AnnounceHeadItalic ? "1" : "0"),
                     "announceheadunderline=" + (AnnounceHeadUnderline ? "1" : "0"),
-                    "splitpercent=" + SplitPercent,
+                    "splitcam=" + SplitCamPercent,
+                    "splitlogoa=" + (SplitLogoA ?? ""),
+                    "splitlogob=" + (SplitLogoB ?? ""),
+                    "splitlogoheight=" + SplitLogoHeight,
+                    "headpos=" + HeadPos,
+                    "versenumcolor=" + VerseNumColor,
+                    "highlightcolor=" + HighlightColor,
+                    "tagcolor=" + TagColor,
+                    "logo2name=" + (Logo2Name ?? ""),
+                    "logo2corner=" + Logo2Corner,
+                    "logo2size=" + Logo2Size,
+                    "logo2opacity=" + Logo2Opacity,
+                    "logo2on=" + (Logo2On ? "1" : "0"),
+                    "multicount=" + MultiCount,
+                    "multicolor=" + MultiColor,
+                    "multifooter=" + (MultiFooter ?? "").Replace("\r", " ").Replace("\n", " "),
+                    "multiwindows=" + string.Join(";", new[] {
+                        MultiSlot[0] + "," + MultiZoom[0] + "," + MultiPanX[0] + "," + MultiPanY[0],
+                        MultiSlot[1] + "," + MultiZoom[1] + "," + MultiPanX[1] + "," + MultiPanY[1],
+                        MultiSlot[2] + "," + MultiZoom[2] + "," + MultiPanX[2] + "," + MultiPanY[2] }),
                     "splitfit=" + (SplitFit ? "1" : "0"),
                     "announcesplit=" + (AnnounceSplit ? "1" : "0"),
                     "transition=" + Transition,

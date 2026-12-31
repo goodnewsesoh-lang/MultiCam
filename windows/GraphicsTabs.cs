@@ -36,7 +36,7 @@ namespace MultiCam
         int lyricCurrent = -1;
 
         // lower third
-        int lowerStyle;                       // 0 lower third, 1 wide bar
+        int lowerStyle;                       // 0 lower third, 1 wide bar, 2 box + tag, 3 info bar
         public int LowerSource = -1;          // which page put the words on screen: 5 lower third, 6 sermon, 7 Bible
 
         // sermon notes
@@ -315,7 +315,8 @@ namespace MultiCam
 
         public void ToggleLogo()
         {
-            settings.LogoOn = !settings.LogoOn;
+            bool on = !(settings.LogoOn || settings.Logo2On);
+            settings.LogoOn = on; settings.Logo2On = on;
             settings.Save();
             studio.Overlays.LogoChanged();
             Invalidate();
@@ -332,61 +333,113 @@ namespace MultiCam
 
         // ---------------------------------------------------------------- logo page
 
+        int logoSlot;   // 0 logo 1, 1 logo 2, 2 split bottom left, 3 split bottom right
+
+        string SlotName(int slot)
+        {
+            return slot == 0 ? settings.LogoName : slot == 1 ? settings.Logo2Name : slot == 2 ? settings.SplitLogoA : settings.SplitLogoB;
+        }
+
+        void SetSlotName(int slot, string name)
+        {
+            if (slot == 0) settings.LogoName = name;
+            else if (slot == 1) settings.Logo2Name = name;
+            else if (slot == 2) settings.SplitLogoA = name;
+            else settings.SplitLogoB = name;
+        }
+
         void DrawLogoTab(Graphics g, Rectangle body)
         {
             int y = body.Y;
             var library = studio.Overlays.Logos;
-            Section(g, body, ref y, "CHURCH LOGOS   (click one to use it, right-click to remove)");
+            Section(g, body, ref y, "WHICH LOGO ARE YOU SETTING?");
             var flow = new Flow(body.X, y, body.Width);
+            string[] slotNames = { "Logo 1", "Logo 2", "Split: bottom left", "Split: bottom right" };
+            for (int i = 0; i < slotNames.Length; i++)
+            {
+                int slot = i;
+                Chip(g, flow, slotNames[i], logoSlot == i, true, () => { logoSlot = slot; }, null);
+            }
+            y = flow.Bottom + 14;
+
+            Section(g, body, ref y, "CHURCH LOGOS   (click one to use it, right-click to remove)");
+            flow = new Flow(body.X, y, body.Width);
+            string current = SlotName(logoSlot);
             foreach (var name in library.Names())
             {
                 string logo = name;
-                Chip(g, flow, Shorten(name, 22), settings.LogoName == name, true, () => ChooseLogo(logo), pt => LogoMenu(logo, pt));
+                Chip(g, flow, Shorten(name, 22), current == name, true, () => ChooseLogo(logo), pt => LogoMenu(logo, pt));
             }
+            Chip(g, flow, "None", string.IsNullOrEmpty(current), true, () => ChooseLogo(""), null);
             Chip(g, flow, "+ Add a logo", false, true, AddLogo, null);
             y = flow.Bottom + 14;
 
-            ActionButton(g, new Rectangle(body.X, y, body.Width, 40),
-                         settings.LogoOn ? "Logo is ON   (press L to hide it)" : "Logo is OFF   (press L to show it)",
-                         settings.LogoOn ? Theme.Good : Theme.Chip, ToggleLogo, true);
-            y += 54;
-
-            Section(g, body, ref y, "PLACE");
-            flow = new Flow(body.X, y, body.Width);
-            string[] corners = { "Top left", "Top right", "Bottom left", "Bottom right" };
-            for (int i = 0; i < corners.Length; i++)
+            if (logoSlot <= 1)
             {
-                int corner = i;
-                Chip(g, flow, corners[i], settings.LogoCorner == i, true, () => { settings.LogoCorner = corner; settings.Save(); studio.Overlays.LogoChanged(); }, null);
+                bool two = logoSlot == 1;
+                bool on = two ? settings.Logo2On : settings.LogoOn;
+                ActionButton(g, new Rectangle(body.X, y, body.Width, 40),
+                             (two ? "Logo 2" : "Logo 1") + (on ? " is ON   (press L to hide the logos)" : " is OFF   (press L to show the logos)"),
+                             on ? Theme.Good : Theme.Chip, delegate
+                             {
+                                 if (two) settings.Logo2On = !settings.Logo2On; else settings.LogoOn = !settings.LogoOn;
+                                 settings.Save(); studio.Overlays.LogoChanged();
+                             }, true);
+                y += 54;
+
+                Section(g, body, ref y, "PLACE");
+                flow = new Flow(body.X, y, body.Width);
+                string[] corners = { "Top left", "Top right", "Bottom left", "Bottom right" };
+                int cur = two ? settings.Logo2Corner : settings.LogoCorner;
+                for (int i = 0; i < corners.Length; i++)
+                {
+                    int corner = i;
+                    Chip(g, flow, corners[i], cur == i, true, delegate
+                    {
+                        if (two) settings.Logo2Corner = corner; else settings.LogoCorner = corner;
+                        settings.Save(); studio.Overlays.LogoChanged();
+                    }, null);
+                }
+                y = flow.Bottom + 14;
+
+                int size = two ? settings.Logo2Size : settings.LogoSize;
+                int opacity = two ? settings.Logo2Opacity : settings.LogoOpacity;
+                Slider(g, body, ref y, "SIZE", size + "%", 5, 40, size,
+                       v => { if (two) settings.Logo2Size = v; else settings.LogoSize = v; studio.Overlays.LogoChanged(); }, settings.Save);
+                Slider(g, body, ref y, "VISIBILITY (lower it to make the logo see-through)", opacity + "%", 20, 100, opacity,
+                       v => { if (two) settings.Logo2Opacity = v; else settings.LogoOpacity = v; studio.Overlays.LogoChanged(); }, settings.Save);
             }
-            y = flow.Bottom + 14;
+            else
+            {
+                Slider(g, body, ref y, "HEIGHT OF THE TWO LOGOS ALONG THE BOTTOM", settings.SplitLogoHeight + "%", 6, 30, settings.SplitLogoHeight,
+                       v => { settings.SplitLogoHeight = v; studio.Overlays.LogoChanged(); }, settings.Save);
+                Paragraph(g, "These two logos only show on the Beside the camera screen and the Cameras side by side screen.",
+                          small, Theme.Muted, new Rectangle(body.X, y, body.Width, 40));
+                y += 46;
+            }
 
-            Slider(g, body, ref y, "SIZE", settings.LogoSize + "%", 5, 40, settings.LogoSize,
-                   v => { settings.LogoSize = v; studio.Overlays.LogoChanged(); }, settings.Save);
-            Slider(g, body, ref y, "VISIBILITY (lower it to make the logo see-through)", settings.LogoOpacity + "%", 20, 100, settings.LogoOpacity,
-                   v => { settings.LogoOpacity = v; studio.Overlays.LogoChanged(); }, settings.Save);
-
-            if (logoPreviewName != settings.LogoName)
+            if (logoPreviewName != current)
             {
                 if (logoPreview != null) logoPreview.Dispose();
-                logoPreview = string.IsNullOrEmpty(settings.LogoName) ? null : library.Load(settings.LogoName);
-                logoPreviewName = settings.LogoName;
+                logoPreview = string.IsNullOrEmpty(current) ? null : library.Load(current);
+                logoPreviewName = current;
             }
             if (y + 70 < body.Bottom)
             {
                 var box = new Rectangle(body.X, y, 160, Math.Min(100, body.Bottom - y - 30));
                 Fill(g, box, 8, Color.FromArgb(10, 12, 18));
                 if (logoPreview != null) g.DrawImage(logoPreview, Phone.Fit(logoPreview.Size, Rectangle.Inflate(box, -8, -8)));
-                else DrawText(g, "No logo yet", small, Theme.Muted, box, StringAlignment.Center);
-                Paragraph(g, "The logo is on the on-air picture, so it is in EasyWorship, recordings and snapshots. It goes away when you press Black.",
+                else DrawText(g, "No logo", small, Theme.Muted, box, StringAlignment.Center);
+                Paragraph(g, "The logos are on the on-air picture, so they are in EasyWorship, recordings and snapshots. They go away when you press Black.",
                           small, Theme.Muted, new Rectangle(box.Right + 14, y, body.Right - box.Right - 14, box.Height));
             }
         }
 
         void ChooseLogo(string name)
         {
-            settings.LogoName = name;
-            settings.LogoOn = true;
+            SetSlotName(logoSlot, name);
+            if (logoSlot == 0 && name != "") settings.LogoOn = true;
+            if (logoSlot == 1 && name != "") settings.Logo2On = true;
             settings.Save();
             studio.Overlays.LogoChanged();
         }
@@ -409,7 +462,8 @@ namespace MultiCam
             menu.Items.Add("Remove this logo", null, delegate
             {
                 studio.Overlays.Logos.Remove(name);
-                if (settings.LogoName == name) { settings.LogoName = ""; settings.Save(); }
+                for (int slot = 0; slot < 4; slot++) if (SlotName(slot) == name) SetSlotName(slot, "");
+                settings.Save();
                 studio.Overlays.LogoChanged();
             });
             menu.Show(this, at);
@@ -525,16 +579,22 @@ namespace MultiCam
             var layers = studio.Overlays;
             if (barLookOpen) { DrawBarLook(g, body); return; }
             int y = body.Y;
-            Section(g, body, ref y, "HEADING   (for example TESTIMONIES)");
+            string[] headLabels = { "HEADING   (for example TESTIMONIES)", "HEADING   (for example TESTIMONIES)",
+                                    "MAIN TEXT   (the white words in the dark box)", "TAB TEXT   (for example ALTAR CALL INFORMATION:)" };
+            string[] bodyLabels = { "SECOND LINE   (optional, for example a name or a topic)", "SECOND LINE   (optional, for example a name or a topic)",
+                                    "TAG   (the small coloured label, for example MESSAGE)", "THE INFORMATION   ([[words in double brackets]] and emails are coloured)" };
+            Section(g, body, ref y, headLabels[lowerStyle]);
             PlaceBox(g, lowerHeadingBox, new Rectangle(body.X, y, body.Width, 34));
             y += 42;
-            Section(g, body, ref y, "SECOND LINE   (optional, for example a name or a topic)");
+            Section(g, body, ref y, bodyLabels[lowerStyle]);
             PlaceBox(g, lowerBodyBox, new Rectangle(body.X, y, body.Width, 34));
             y += 44;
 
             var flow = new Flow(body.X, y, body.Width);
             Chip(g, flow, "Small bar", lowerStyle == 0, true, () => lowerStyle = 0, null);
             Chip(g, flow, "Wide bar", lowerStyle == 1, true, () => lowerStyle = 1, null);
+            Chip(g, flow, "Box + tag", lowerStyle == 2, true, () => lowerStyle = 2, null);
+            Chip(g, flow, "Info bar", lowerStyle == 3, true, () => lowerStyle = 3, null);
             for (int i = 0; i < Overlays.AccentNames.Length; i++)
             {
                 int accent = i;
@@ -932,7 +992,7 @@ namespace MultiCam
                 int verse = version.Verse[passageStart + i];
                 if (verse < selectFrom || verse > selectTo) continue;
                 if (text.Length > 0) text.Append(' ');
-                if (selectTo > selectFrom) text.Append(verse).Append(' ');
+                if (selectTo > selectFrom) text.Append(Rich.VerseStart).Append(verse).Append(Rich.VerseEnd);
                 text.Append(version.Text[passageStart + i]);
             }
             studio.Overlays.ShowAnnouncement(SelectionTitle(version), text.ToString(), beside);

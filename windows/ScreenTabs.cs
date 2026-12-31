@@ -9,7 +9,8 @@ namespace MultiCam
     /// <summary>The side-panel pages for the countdown timer and for announcement / picture slides.</summary>
     public partial class Canvas
     {
-        TextBox timerLabelBox, slideHeadBox, slideTextBox;
+        TextBox timerLabelBox, slideHeadBox, slideTextBox, multiFooterBox;
+        int multiWindow;                               // window being set on the Cameras page
         SlideLibrary slides;
         readonly ScrollState slideScroll = new ScrollState();
         int timerMinutes = 5;
@@ -21,6 +22,9 @@ namespace MultiCam
             timerLabelBox = MakeBox(false, 60);
             timerLabelBox.Text = "Service starts in";
             slideHeadBox = MakeBox(false, 60);
+            multiFooterBox = MakeBox(false, 80);
+            multiFooterBox.Text = settings.MultiFooter ?? "";
+            multiFooterBox.TextChanged += delegate { settings.MultiFooter = multiFooterBox.Text; settings.Save(); };
             slideTextBox = MakeBox(true, 1500);
         }
 
@@ -159,19 +163,21 @@ namespace MultiCam
             var layers = studio.Overlays;
             int y = body.Y;
             var flow = new Flow(body.X, y, body.Width);
-            Chip(g, flow, "Announcement", slidesMode == 0, true, () => slidesMode = 0, null);
-            Chip(g, flow, "Picture slides", slidesMode == 1, true, () => slidesMode = 1, null);
-            Chip(g, flow, "Beside camera", slidesMode == 2, true, () => slidesMode = 2, null);
+            Chip(g, flow, "Announce", slidesMode == 0, true, () => slidesMode = 0, null);
+            Chip(g, flow, "Pictures", slidesMode == 1, true, () => slidesMode = 1, null);
+            Chip(g, flow, "Split settings", slidesMode == 2, true, () => slidesMode = 2, null);
+            Chip(g, flow, "Cameras", slidesMode == 3, true, () => slidesMode = 3, null);
             y = flow.Bottom + 10;
             if (slidesMode == 0) DrawAnnouncement(g, body, y);
             else if (slidesMode == 1) DrawPictureSlides(g, body, y);
-            else DrawSplitSettings(g, body, y);
+            else if (slidesMode == 2) DrawSplitSettings(g, body, y);
+            else DrawCameras(g, body, y);
         }
 
         void DrawAnnouncement(Graphics g, Rectangle body, int y)
         {
             var layers = studio.Overlays;
-            Section(g, body, ref y, "HEADING");
+            Section(g, body, ref y, "HEADING OR REFERENCE LINE   (any words you like)");
             PlaceBox(g, slideHeadBox, new Rectangle(body.X, y, body.Width, 34));
             y += 40;
 
@@ -183,6 +189,9 @@ namespace MultiCam
                 c => { settings.AnnounceHeadColor = Settings.ToRgb(c); AnnouncementChanged(); }));
             ColorButton(g, flow, "Background", Settings.FromRgb(settings.AnnounceColor), () => PickColor(Settings.FromRgb(settings.AnnounceColor),
                 c => { settings.AnnounceColor = Settings.ToRgb(c); AnnouncementChanged(); }));
+            Chip(g, flow, settings.HeadPos == 0 ? "Heading above" : "Heading below", false, true, () => { settings.HeadPos = settings.HeadPos == 0 ? 1 : 0; AnnouncementChanged(); }, null);
+            ColorButton(g, flow, "Verse numbers", Settings.FromRgb(settings.VerseNumColor), () => PickColor(Settings.FromRgb(settings.VerseNumColor),
+                c => { settings.VerseNumColor = Settings.ToRgb(c); AnnouncementChanged(); }));
             Chip(g, flow, "Beside camera", settings.AnnounceSplit, true, () =>
             {
                 settings.AnnounceSplit = !settings.AnnounceSplit;
@@ -226,6 +235,58 @@ namespace MultiCam
                 DrawText(g, "On screen now:  " + Shorten(layers.SlideName, 40), small, Theme.Good, new Rectangle(body.X, y, body.Width, 20), StringAlignment.Near);
         }
 
+        void MultiChanged() { settings.Save(); }
+
+        void DrawCameras(Graphics g, Rectangle body, int y)
+        {
+            bool on = studio.MultiOn;
+            ActionButton(g, new Rectangle(body.X, y, body.Width, 40),
+                on ? "Showing side by side   (click to go back to the camera)" : "Show the cameras side by side",
+                on ? Theme.Live : Theme.Accent, () => { studio.MultiOn = !studio.MultiOn; }, true);
+            y += 50;
+
+            var flow = new Flow(body.X, y, body.Width);
+            Chip(g, flow, "2 windows", settings.MultiCount == 2, true, () => { settings.MultiCount = 2; if (multiWindow > 1) multiWindow = 1; MultiChanged(); }, null);
+            Chip(g, flow, "3 windows", settings.MultiCount == 3, true, () => { settings.MultiCount = 3; MultiChanged(); }, null);
+            ColorButton(g, flow, "Background", Settings.FromRgb(settings.MultiColor), () => PickColor(Settings.FromRgb(settings.MultiColor),
+                c => { settings.MultiColor = Settings.ToRgb(c); MultiChanged(); }));
+            y = flow.Bottom + 10;
+
+            Section(g, body, ref y, "WINDOW TO SET");
+            flow = new Flow(body.X, y, body.Width);
+            for (int i = 0; i < settings.MultiCount; i++)
+            {
+                int w = i;
+                Chip(g, flow, "Window " + (i + 1), multiWindow == i, true, () => multiWindow = w, null);
+            }
+            y = flow.Bottom + 10;
+
+            Section(g, body, ref y, "WHICH PHONE IS IN WINDOW " + (multiWindow + 1));
+            flow = new Flow(body.X, y, body.Width);
+            int w0 = multiWindow;
+            Chip(g, flow, "Nobody", settings.MultiSlot[w0] == 0, true, () => { settings.MultiSlot[w0] = 0; MultiChanged(); }, null);
+            foreach (var phone in studio.Phones())
+            {
+                int slot = phone.Slot;
+                Chip(g, flow, Shorten(phone.Name ?? ("Phone " + slot), 18), settings.MultiSlot[w0] == slot, true, () => { settings.MultiSlot[w0] = slot; MultiChanged(); }, null);
+            }
+            y = flow.Bottom + 10;
+
+            Slider(g, body, ref y, "ZOOM", settings.MultiZoom[w0] + "%", 100, 300, settings.MultiZoom[w0],
+                   v => settings.MultiZoom[w0] = v, MultiChanged);
+            Slider(g, body, ref y, "MOVE LEFT / RIGHT", settings.MultiPanX[w0] + "", -100, 100, settings.MultiPanX[w0],
+                   v => settings.MultiPanX[w0] = v, MultiChanged);
+            Slider(g, body, ref y, "MOVE UP / DOWN", settings.MultiPanY[w0] + "", -100, 100, settings.MultiPanY[w0],
+                   v => settings.MultiPanY[w0] = v, MultiChanged);
+
+            Section(g, body, ref y, "WORDS AT THE BOTTOM LEFT   (optional)");
+            PlaceBox(g, multiFooterBox, new Rectangle(body.X, y, body.Width, 34));
+            y += 44;
+            Paragraph(g, "Each window shows its phone live, even if that phone is not on air. The two logos along the bottom are the Split logos on the Logo tab. "
+                + "This screen goes on air like a camera: pick any camera at the bottom to go back.",
+                small, Theme.Muted, new Rectangle(body.X, y, body.Width, 80));
+        }
+
         void SplitChanged()
         {
             settings.Save();
@@ -241,12 +302,12 @@ namespace MultiCam
             Chip(g, flow, "Beside the camera", settings.AnnounceSplit, true, () => { settings.AnnounceSplit = true; settings.Save(); layers.SetAnnouncementSplit(true); }, null);
             y = flow.Bottom + 14;
 
-            Section(g, body, ref y, "HOW MUCH OF THE SCREEN THE WORDS TAKE");
+            Section(g, body, ref y, "WIDTH OF THE CAMERA WINDOW");
             flow = new Flow(body.X, y, body.Width);
-            foreach (int percent in new[] { 35, 40, 50, 60 })
+            foreach (int percent in new[] { 18, 24, 30, 36 })
             {
                 int p = percent;
-                Chip(g, flow, p + "%", settings.SplitPercent == p, true, () => { settings.SplitPercent = p; SplitChanged(); }, null);
+                Chip(g, flow, p + "%", settings.SplitCamPercent == p, true, () => { settings.SplitCamPercent = p; SplitChanged(); }, null);
             }
             y = flow.Bottom + 14;
 
@@ -256,9 +317,9 @@ namespace MultiCam
             Chip(g, flow, "Whole picture", settings.SplitFit, true, () => { settings.SplitFit = true; SplitChanged(); }, null);
             y = flow.Bottom + 14;
 
-            Paragraph(g, "Beside the camera: the words are on a coloured panel on the right and the camera that is on air stays on the left. "
-                + "You can still switch cameras. \"Fill the space\" cuts a little off the sides of the camera picture; \"Whole picture\" keeps all of it with black bars. "
-                + "The panel colour, see-through slider and heading style are the ones on the Announcement page. Bible verses can use it too (Bible tab).",
+            Paragraph(g, "Beside the camera: a narrow camera window on the left, the words big on the right, and two logos along the bottom (choose them on the Logo tab). "
+                + "You can still switch cameras. \"Fill the space\" cuts a little off the camera picture; \"Whole picture\" keeps all of it with black bars. "
+                + "Colours, see-through and heading style are on the Announcement page. Bible verses can use it too (Bible tab).",
                 small, Theme.Muted, new Rectangle(body.X, y, body.Width, 130));
         }
 

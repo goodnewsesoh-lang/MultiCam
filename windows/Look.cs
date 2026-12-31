@@ -65,6 +65,10 @@ namespace MultiCam
             flow = new Flow(body.X, y, body.Width);
             ColorButton(g, flow, "Bar colour", Settings.FromRgb(settings.BarColor), () => PickColor(Settings.FromRgb(settings.BarColor),
                 c => { settings.BarColor = Settings.ToRgb(c); BarLookChanged(); }));
+            ColorButton(g, flow, "Tag colour", Settings.FromRgb(settings.TagColor), () => PickColor(Settings.FromRgb(settings.TagColor),
+                c => { settings.TagColor = Settings.ToRgb(c); BarLookChanged(); }));
+            ColorButton(g, flow, "Highlight colour", Settings.FromRgb(settings.HighlightColor), () => PickColor(Settings.FromRgb(settings.HighlightColor),
+                c => { settings.HighlightColor = Settings.ToRgb(c); BarLookChanged(); }));
             Chip(g, flow, "Dark (normal)", false, true, () => { settings.BarColor = 0x0C101C; settings.BarOpacity = 88; BarLookChanged(); }, null);
             y = flow.Bottom + 10;
             Slider(g, body, ref y, "BAR STRENGTH   (less = camera shows through)", settings.BarOpacity + "%", 10, 100, settings.BarOpacity,

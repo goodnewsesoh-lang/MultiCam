@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Drawing;
 using System.Drawing.Drawing2D;
 using System.Drawing.Imaging;
@@ -30,6 +31,15 @@ namespace MultiCam
         readonly int width, height;
         readonly Settings settings;
         public readonly LogoLibrary Logos;
+
+        // other logos: the second one in a corner, and the two along the bottom of the beside-camera screen
+        class LogoSlot
+        {
+            public string Key = "";
+            public Bitmap Picture;
+            public void Clear() { if (Picture != null) Picture.Dispose(); Picture = null; Key = ""; }
+        }
+        readonly LogoSlot logo2 = new LogoSlot(), splitA = new LogoSlot(), splitB = new LogoSlot();
 
         // logo
         Bitmap logoSource;
@@ -200,22 +210,33 @@ namespace MultiCam
             using (var g = Graphics.FromImage(layer))
             {
                 g.TextRenderingHint = TextRenderingHint.AntiAliasGridFit;
+                g.SmoothingMode = SmoothingMode.AntiAlias;
                 g.Clear(Color.Transparent);
                 int alpha = settings.AnnounceOpacity * 255 / 100;
-                float s = height / 480f;
-                var panel = split ? new Rectangle(width - SplitPanelWidth, 0, SplitPanelWidth, height) : new Rectangle(0, 0, width, height);
                 if (alpha > 0)
                     using (var brush = new SolidBrush(Color.FromArgb(alpha, Settings.FromRgb(settings.AnnounceColor))))
-                        g.FillRectangle(brush, panel);
+                        g.FillRectangle(brush, 0, 0, width, height);
+                float s = height / 480f;
+                RectangleF frame;
                 if (split)
-                    using (var brush = new SolidBrush(accent))
-                        g.FillRectangle(brush, panel.X, 0, Math.Max(3, (int)(4 * s)), height);
-                float margin = (split ? 26 : 50) * s;
-                var frame = new RectangleF(panel.X + margin, margin, panel.Width - 2 * margin, height - 2 * margin);
+                {
+                    var cam = SplitCameraRect();
+                    float left = cam.Right + 22 * s, right = width - 28 * s;
+                    frame = new RectangleF(left, cam.Y, right - left, cam.Height);
+                }
+                else
+                {
+                    float margin = 50 * s;
+                    frame = new RectangleF(margin, margin, width - 2 * margin, height - 2 * margin);
+                }
+
+                heading = heading ?? "";
+                text = text ?? "";
+                bool top = settings.HeadPos == 0;
+                float headMax = split ? 30 * s : 44 * s;
                 using (var format = new StringFormat { Alignment = StringAlignment.Center, LineAlignment = StringAlignment.Center })
                 {
-                    float headSize = heading.Length > 0 ? 44 * s : 0;
-                    float headHeight = 0;
+                    float headSize = heading.Length > 0 ? headMax : 0, headHeight = 0;
                     if (heading.Length > 0)
                     {
                         while (true)
@@ -223,49 +244,60 @@ namespace MultiCam
                             using (var font = new Font("Segoe UI", headSize, headStyle, GraphicsUnit.Pixel))
                             {
                                 var m = g.MeasureString(heading, font, (int)frame.Width, format);
-                                if (m.Height <= frame.Height * 0.3f || headSize < 16 * s) { headHeight = m.Height; break; }
+                                if (m.Height <= frame.Height * 0.3f || headSize < 14 * s) { headHeight = m.Height; break; }
                             }
                             headSize -= 2 * s;
                         }
                     }
-                    float gap = heading.Length > 0 && text.Length > 0 ? 24 * s : 0;
-                    float bodySize = 34 * s, bodyHeight = 0;
-                    if (text.Length > 0)
+                    float gap = heading.Length > 0 && text.Length > 0 ? 16 * s : 0;
+
+                    // the words, with coloured verse numbers
+                    float bodySize = (split ? 32 : 36) * s, bodyHeight = 0;
+                    List<Rich.Word> words = null;
+                    Font bodyFont = null, boldFont = null, verseFont = null;
+                    try
                     {
-                        float room = frame.Height - headHeight - gap;
-                        while (true)
-                        {
-                            using (var font = new Font("Segoe UI", bodySize, FontStyle.Regular, GraphicsUnit.Pixel))
-                            {
-                                var m = g.MeasureString(text, font, (int)frame.Width, format);
-                                if (m.Height <= room || bodySize < 12 * s) { bodyHeight = Math.Min(m.Height, room); break; }
-                            }
-                            bodySize -= 2 * s;
-                        }
-                    }
-                    float top = frame.Y + (frame.Height - headHeight - gap - bodyHeight) / 2;
-                    // a soft dark edge keeps the words readable when the camera shows through
-                    float shadow = Math.Max(1.5f, 2 * s);
-                    using (var edge = new SolidBrush(Color.FromArgb(alpha < 200 ? 170 : 90, 0, 0, 0)))
-                    {
-                        if (heading.Length > 0)
-                            using (var font = new Font("Segoe UI", headSize, headStyle, GraphicsUnit.Pixel))
-                                g.DrawString(heading, font, edge, new RectangleF(frame.X + shadow, top + shadow, frame.Width, headHeight), format);
                         if (text.Length > 0)
-                            using (var font = new Font("Segoe UI", bodySize, FontStyle.Regular, GraphicsUnit.Pixel))
-                                g.DrawString(text, font, edge, new RectangleF(frame.X + shadow, top + headHeight + gap + shadow, frame.Width, bodyHeight + 2), format);
+                        {
+                            words = Rich.Parse(text);
+                            float room = frame.Height - headHeight - gap;
+                            while (true)
+                            {
+                                if (bodyFont != null) { bodyFont.Dispose(); boldFont.Dispose(); verseFont.Dispose(); }
+                                bodyFont = new Font("Segoe UI", bodySize, FontStyle.Regular, GraphicsUnit.Pixel);
+                                boldFont = new Font("Segoe UI", bodySize, FontStyle.Bold, GraphicsUnit.Pixel);
+                                verseFont = new Font("Segoe UI", bodySize * 0.62f, FontStyle.Bold, GraphicsUnit.Pixel);
+                                int lines;
+                                float h = Rich.Layout(g, words, bodyFont, boldFont, verseFont, frame.Width, true, out lines);
+                                if (h <= room || bodySize < 12 * s) { bodyHeight = Math.Min(h, room); break; }
+                                bodySize -= 2 * s;
+                            }
+                        }
+
+                        float blockTop = frame.Y + (frame.Height - headHeight - gap - bodyHeight) / 2;
+                        float headY = top ? blockTop : blockTop + bodyHeight + gap;
+                        float bodyY = top ? blockTop + headHeight + gap : blockTop;
+                        float shadow = Math.Max(1.5f, 2 * s);
+                        int shadowAlpha = alpha < 200 ? 170 : 90;
+
+                        if (heading.Length > 0)
+                        {
+                            using (var font = new Font("Segoe UI", headSize, headStyle, GraphicsUnit.Pixel))
+                            {
+                                using (var edge = new SolidBrush(Color.FromArgb(shadowAlpha, 0, 0, 0)))
+                                    g.DrawString(heading, font, edge, new RectangleF(frame.X + shadow, headY + shadow, frame.Width, headHeight), format);
+                                using (var brush = new SolidBrush(headColor))
+                                    g.DrawString(heading, font, brush, new RectangleF(frame.X, headY, frame.Width, headHeight), format);
+                            }
+                        }
+                        if (words != null)
+                            Rich.Draw(g, words, bodyFont, boldFont, verseFont, frame.X, bodyY, Color.White,
+                                      Settings.FromRgb(settings.VerseNumColor), Settings.FromRgb(settings.HighlightColor), shadowAlpha, shadow);
                     }
-                    if (heading.Length > 0)
+                    finally
                     {
-                        using (var font = new Font("Segoe UI", headSize, headStyle, GraphicsUnit.Pixel))
-                        using (var brush = new SolidBrush(headColor))
-                            g.DrawString(heading, font, brush, new RectangleF(frame.X, top, frame.Width, headHeight), format);
-                        using (var brush = new SolidBrush(accent))
-                            g.FillRectangle(brush, frame.X + frame.Width / 2f - 40 * s, top + headHeight + gap / 2 - 2 * s, 80 * s, 4 * s);
+                        if (bodyFont != null) { bodyFont.Dispose(); boldFont.Dispose(); verseFont.Dispose(); }
                     }
-                    if (text.Length > 0)
-                        using (var font = new Font("Segoe UI", bodySize, FontStyle.Regular, GraphicsUnit.Pixel))
-                            g.DrawString(text, font, Brushes.White, new RectangleF(frame.X, top + headHeight + gap, frame.Width, bodyHeight + 2), format);
                 }
             }
             return layer;
@@ -377,7 +409,7 @@ namespace MultiCam
         public void StyleChanged() { lock (gate) textDirty = true; }
 
         /// <summary>Call after the logo, its place, size or see-through setting changed.</summary>
-        public void LogoChanged() { lock (gate) logoDirty = true; }
+        public void LogoChanged() { lock (gate) { logoDirty = true; logo2.Clear(); splitA.Clear(); splitB.Clear(); } }
 
         public bool LogoAvailable { get { lock (gate) { if (logoDirty) BuildLogo(); return logoDraw != null; } } }
 
@@ -390,8 +422,12 @@ namespace MultiCam
             {
                 if (slideLayer != null && !black)
                 {
-                    if (slideSplit && camera != null) DrawSplitCamera(g, camera);
                     g.DrawImageUnscaled(slideLayer, 0, 0);
+                    if (slideSplit)
+                    {
+                        if (camera != null) DrawSplitCamera(g, camera);
+                        DrawBottomLogos(g, new Rectangle(0, (int)(height * 0.70), width, (int)(height * 0.25)));
+                    }
                 }
                 float move = LowerProgress();
                 bool lowerShowing = lowerOn || move > 0f;
@@ -406,34 +442,49 @@ namespace MultiCam
                     BuildTimer();
                     if (timerLayer != null) g.DrawImageUnscaled(timerLayer, timerX, timerY);
                 }
-                if (!black && settings.LogoOn)
+                if (!black)
                 {
-                    if (logoDirty) BuildLogo();
-                    if (logoDraw != null) g.DrawImageUnscaled(logoDraw, logoX, logoY);
+                    if (settings.LogoOn)
+                    {
+                        if (logoDirty) BuildLogo();
+                        if (logoDraw != null) g.DrawImageUnscaled(logoDraw, logoX, logoY);
+                    }
+                    DrawSecondLogo(g);
                 }
             }
         }
 
-        int SplitPanelWidth { get { return width * Settings.Clamp(settings.SplitPercent, 30, 70) / 100; } }
+        /// <summary>Where the camera sits on the beside-camera screen: a window on the left.</summary>
+        Rectangle SplitCameraRect()
+        {
+            int w = width * Settings.Clamp(settings.SplitCamPercent, 15, 40) / 100;
+            return new Rectangle((int)(width * 0.04), (int)(height * 0.08), w, (int)(height * 0.58));
+        }
 
-        /// <summary>Camera picture on the left of the screen, shrunk to leave room for the slide on the right.</summary>
+        /// <summary>Camera picture in its window on the left of the beside-camera screen.</summary>
         void DrawSplitCamera(Graphics g, Bitmap camera)
         {
-            int cameraWidth = width - SplitPanelWidth;
-            g.FillRectangle(Brushes.Black, 0, 0, cameraWidth, height);
+            var r = SplitCameraRect();
+            g.FillRectangle(Brushes.Black, r);
+            var oldClip = g.Clip;
+            g.SetClip(r, CombineMode.Intersect);
             if (settings.SplitFit)
             {
-                float scale = cameraWidth / (float)width;
-                int h = (int)(height * scale);
                 g.InterpolationMode = InterpolationMode.Bilinear;
-                g.DrawImage(camera, new Rectangle(0, (height - h) / 2, cameraWidth, h), 0, 0, width, height, GraphicsUnit.Pixel);
+                g.DrawImage(camera, Phone.Fit(new Size(width, height), r));
             }
             else
             {
-                // fill the space: the middle of the picture, the sides are cut off
-                int sourceX = (width - cameraWidth) / 2;
-                g.DrawImage(camera, new Rectangle(0, 0, cameraWidth, height), sourceX, 0, cameraWidth, height, GraphicsUnit.Pixel);
+                // fill the window: the middle of the picture, the rest is cut off
+                double wanted = (double)r.Width / r.Height, have = (double)width / height;
+                int sw, sh;
+                if (have > wanted) { sh = height; sw = (int)Math.Round(height * wanted); }
+                else { sw = width; sh = (int)Math.Round(width / wanted); }
+                g.InterpolationMode = InterpolationMode.Bilinear;
+                g.DrawImage(camera, r, (width - sw) / 2, (height - sh) / 2, sw, sh, GraphicsUnit.Pixel);
             }
+            g.Clip = oldClip;
+            using (var pen = new Pen(Color.FromArgb(90, 255, 255, 255), Math.Max(1f, height / 480f))) g.DrawRectangle(pen, r);
         }
 
         void DrawLowerLayer(Graphics g, float p)
@@ -500,6 +551,63 @@ namespace MultiCam
                 }
                 if (TimerSmall) { timerX = width - w - (int)(22 * s); timerY = (int)(22 * s); }
                 else { timerX = (width - w) / 2; timerY = (height - h) / 2; }
+            }
+        }
+
+        /// <summary>A logo scaled to fit inside w x h, with the see-through setting applied. Kept until the settings change.</summary>
+        Bitmap SlotPicture(LogoSlot slot, string name, int w, int h, int opacity)
+        {
+            if (string.IsNullOrEmpty(name)) { slot.Clear(); return null; }
+            string key = name + "|" + w + "|" + h + "|" + opacity;
+            if (slot.Key == key) return slot.Picture;
+            slot.Clear();
+            slot.Key = key;
+            using (var source = Logos.Load(name))
+            {
+                if (source == null) return null;
+                double scale = Math.Min(w / (double)source.Width, h / (double)source.Height);
+                int pw = Math.Max(2, (int)Math.Round(source.Width * scale)), ph = Math.Max(2, (int)Math.Round(source.Height * scale));
+                var picture = new Bitmap(pw, ph, PixelFormat.Format32bppPArgb);
+                using (var g = Graphics.FromImage(picture))
+                using (var attributes = new ImageAttributes())
+                {
+                    g.InterpolationMode = InterpolationMode.HighQualityBicubic;
+                    g.PixelOffsetMode = PixelOffsetMode.HighQuality;
+                    g.Clear(Color.Transparent);
+                    attributes.SetColorMatrix(new ColorMatrix { Matrix33 = opacity / 100f });
+                    g.DrawImage(source, new Rectangle(0, 0, pw, ph), 0, 0, source.Width, source.Height, GraphicsUnit.Pixel, attributes);
+                }
+                slot.Picture = picture;
+            }
+            return slot.Picture;
+        }
+
+        void DrawSecondLogo(Graphics g)
+        {
+            if (!settings.Logo2On) return;
+            var picture = SlotPicture(logo2, settings.Logo2Name, (int)(width * settings.Logo2Size / 100.0), (int)(height * 0.30), settings.Logo2Opacity);
+            if (picture == null) return;
+            int margin = (int)Math.Round(14 * height / 480.0);
+            bool right = settings.Logo2Corner == 1 || settings.Logo2Corner == 3;
+            bool bottom = settings.Logo2Corner >= 2;
+            g.DrawImageUnscaled(picture, right ? width - picture.Width - margin : margin, bottom ? height - picture.Height - margin : margin);
+        }
+
+        /// <summary>The two bottom logos of the beside-camera screen, side by side and centred in the area.</summary>
+        public void DrawBottomLogos(Graphics g, Rectangle area)
+        {
+            lock (gate)
+            {
+                int h = Math.Min(area.Height, (int)(height * Settings.Clamp(settings.SplitLogoHeight, 6, 30) / 100.0));
+                int maxW = (int)(width * 0.3);
+                var a = SlotPicture(splitA, settings.SplitLogoA, maxW, h, 100);
+                var b = SlotPicture(splitB, settings.SplitLogoB, maxW, h, 100);
+                int gap = (int)(24 * height / 480.0);
+                int total = (a != null ? a.Width : 0) + (b != null ? b.Width : 0) + (a != null && b != null ? gap : 0);
+                int x = area.X + (area.Width - total) / 2;
+                int y = area.Y + (area.Height - h) / 2;
+                if (a != null) { g.DrawImageUnscaled(a, x, y + (h - a.Height) / 2); x += a.Width + gap; }
+                if (b != null) g.DrawImageUnscaled(b, x, y + (h - b.Height) / 2);
             }
         }
 
@@ -592,13 +700,136 @@ namespace MultiCam
             }
         }
 
+        static Color TextOn(Color back)
+        {
+            double luminance = 0.299 * back.R + 0.587 * back.G + 0.114 * back.B;
+            return luminance > 150 ? Color.FromArgb(14, 18, 30) : Color.White;
+        }
+
+        /// <summary>Style 2: a dark box with white capital letters and a small coloured tag under it (MESSAGE, THEME...).</summary>
+        void DrawLowerTag(Graphics g, float s, float bottom)
+        {
+            string main = (lowerHeading.Length > 0 ? lowerHeading : lowerBody);
+            string tag = lowerHeading.Length > 0 ? lowerBody : "";
+            main = Rich.Plain(main).ToUpperInvariant();
+            tag = Rich.Plain(tag).ToUpperInvariant();
+            Color tagColor = Settings.FromRgb(settings.TagColor);
+            float margin = 22 * s, pad = 14 * s;
+            float maxWidth = width - 2 * margin - 2 * pad;
+            using (var format = new StringFormat(StringFormat.GenericDefault))
+            {
+                float size = 24 * s;
+                SizeF measured;
+                while (true)
+                {
+                    using (var font = new Font("Segoe UI", size, FontStyle.Bold, GraphicsUnit.Pixel))
+                    {
+                        measured = g.MeasureString(main, font, (int)maxWidth, format);
+                        if (measured.Height <= font.Height * 2 + 2 || size <= 13 * s) break;
+                    }
+                    size -= 1f * s;
+                }
+                float boxWidth = Math.Min(width - 2 * margin, measured.Width + 2 * pad + 6 * s);
+                float boxHeight = measured.Height + 2 * pad - 6 * s;
+
+                float tagHeight = 0, tagWidth = 0;
+                SizeF tagMeasured = SizeF.Empty;
+                using (var tagFont = new Font("Segoe UI", 13 * s, FontStyle.Bold, GraphicsUnit.Pixel))
+                {
+                    if (tag.Length > 0)
+                    {
+                        tagMeasured = g.MeasureString(tag, tagFont, 10000, format);
+                        tagHeight = tagMeasured.Height + 6 * s;
+                        tagWidth = tagMeasured.Width + 22 * s;
+                    }
+                    float x = lowerMiddleNow ? (width - boxWidth) / 2 : margin;
+                    float top = bottom - boxHeight - tagHeight;
+                    var box = new RectangleF(x, top, boxWidth, boxHeight);
+                    using (var path = RoundedRect(box, 4 * s))
+                    using (var fill = new SolidBrush(Color.FromArgb(settings.BarOpacity * 255 / 100, Settings.FromRgb(settings.BarColor))))
+                        g.FillPath(fill, path);
+                    using (var font = new Font("Segoe UI", size, FontStyle.Bold, GraphicsUnit.Pixel))
+                        g.DrawString(main, font, Brushes.White, new RectangleF(x + pad, top + pad - 3 * s, maxWidth, measured.Height + 2), format);
+                    if (tag.Length > 0)
+                    {
+                        var tagBox = new RectangleF(x, top + boxHeight, tagWidth, tagHeight);
+                        using (var fill = new SolidBrush(tagColor)) g.FillRectangle(fill, tagBox);
+                        using (var brush = new SolidBrush(TextOn(tagColor)))
+                        using (var centre = new StringFormat(format) { Alignment = StringAlignment.Center, LineAlignment = StringAlignment.Center })
+                            g.DrawString(tag, tagFont, brush, tagBox, centre);
+                    }
+                }
+            }
+        }
+
+        /// <summary>Style 3: a long bar across the screen with a coloured tab on top, for information in several lines.</summary>
+        void DrawLowerInfo(Graphics g, float s, float bottom)
+        {
+            string tab = lowerBody.Length > 0 ? Rich.Plain(lowerHeading).ToUpperInvariant() : "";
+            string body = lowerBody.Length > 0 ? lowerBody : lowerHeading;
+            Color tagColor = Settings.FromRgb(settings.TagColor);
+            float margin = 22 * s, pad = 12 * s;
+            float barWidth = width - 2 * margin, maxWidth = barWidth - 2 * pad;
+            var words = Rich.Parse(body);
+            float size = 21 * s, textHeight = 0;
+            Font font = null, bold = null, verse = null;
+            try
+            {
+                while (true)
+                {
+                    if (font != null) { font.Dispose(); bold.Dispose(); verse.Dispose(); }
+                    font = new Font("Segoe UI", size, FontStyle.Regular, GraphicsUnit.Pixel);
+                    bold = new Font("Segoe UI", size, FontStyle.Bold, GraphicsUnit.Pixel);
+                    verse = new Font("Segoe UI", size * 0.62f, FontStyle.Bold, GraphicsUnit.Pixel);
+                    int lines;
+                    textHeight = Rich.Layout(g, words, font, bold, verse, maxWidth, false, out lines);
+                    if (lines <= 4 || size <= 12 * s) break;
+                    size -= 1f * s;
+                }
+
+                float tabHeight = 0, tabWidth = 0;
+                SizeF tabMeasured = SizeF.Empty;
+                using (var tabFont = new Font("Segoe UI", 14 * s, FontStyle.Bold, GraphicsUnit.Pixel))
+                using (var format = new StringFormat(StringFormat.GenericDefault))
+                {
+                    if (tab.Length > 0)
+                    {
+                        tabMeasured = g.MeasureString(tab, tabFont, 10000, format);
+                        tabHeight = tabMeasured.Height + 6 * s;
+                        tabWidth = Math.Min(barWidth, tabMeasured.Width + 22 * s);
+                    }
+                    float barHeight = textHeight + 2 * pad - 2 * s;
+                    float top = bottom - barHeight - tabHeight;
+                    if (tab.Length > 0)
+                    {
+                        var tabBox = new RectangleF(margin, top, tabWidth, tabHeight);
+                        using (var fill = new SolidBrush(tagColor)) g.FillRectangle(fill, tabBox);
+                        using (var brush = new SolidBrush(TextOn(tagColor)))
+                        using (var centre = new StringFormat(format) { Alignment = StringAlignment.Center, LineAlignment = StringAlignment.Center })
+                            g.DrawString(tab, tabFont, brush, tabBox, centre);
+                    }
+                    var bar = new RectangleF(margin, top + tabHeight, barWidth, barHeight);
+                    using (var fill = new SolidBrush(Color.FromArgb(settings.BarOpacity * 255 / 100, Settings.FromRgb(settings.BarColor))))
+                        g.FillRectangle(fill, bar);
+                    Rich.Draw(g, words, font, bold, verse, bar.X + pad, bar.Y + pad - 1 * s, Color.White,
+                              Settings.FromRgb(settings.VerseNumColor), Settings.FromRgb(settings.HighlightColor), 0, 0);
+                }
+            }
+            finally
+            {
+                if (font != null) { font.Dispose(); bold.Dispose(); verse.Dispose(); }
+            }
+        }
+
         void DrawLower(Graphics g, float s, float bottom)
         {
+            if (lowerKind == 2) { DrawLowerTag(g, s, bottom); return; }
+            if (lowerKind == 3) { DrawLowerInfo(g, s, bottom); return; }
             Color accent = AccentOf(settings);
             bool bar = lowerKind == 1;
             float margin = 22 * s, pad = 12 * s, stripe = 6 * s;
             float textLimit = width - 2 * margin - 2 * pad - stripe;
-            string heading = lowerHeading, body = lowerBody;
+            string heading = Rich.Plain(lowerHeading), body = Rich.Plain(lowerBody);
             bool single = body.Length == 0;          // only one line of text: show it large and white
             if (single) { body = heading; heading = ""; }
 
@@ -694,6 +925,7 @@ namespace MultiCam
             {
                 if (logoSource != null) logoSource.Dispose();
                 if (logoDraw != null) logoDraw.Dispose();
+                logo2.Clear(); splitA.Clear(); splitB.Clear();
                 if (timerLayer != null) timerLayer.Dispose();
                 if (slideLayer != null) slideLayer.Dispose();
                 if (lyricsLayer != null) lyricsLayer.Dispose();
