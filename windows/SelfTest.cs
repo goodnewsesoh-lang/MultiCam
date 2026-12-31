@@ -302,9 +302,9 @@ namespace MultiCam
                         settings.MultiSlot[0] = red.Slot; settings.MultiSlot[1] = green.Slot; settings.MultiSlot[2] = blue.Slot;
                         for (int w = 0; w < 3; w++) { settings.MultiZoom[w] = 100; settings.MultiPanX[w] = 0; settings.MultiPanY[w] = 0; }
                         studio.MultiOn = true;
-                        Check(log, Wait(() => ColorOf(Rgb(studio.SampleOutput(119, 60))) == 0 && ColorOf(Rgb(studio.SampleOutput(332, 60))) == 1 && ColorOf(Rgb(studio.SampleOutput(545, 60))) == 2, 6), "three cameras show side by side, live");
+                        Check(log, Wait(() => ColorOf(Rgb(studio.SampleOutput(119, 105))) == 0 && ColorOf(Rgb(studio.SampleOutput(320, 105))) == 1 && ColorOf(Rgb(studio.SampleOutput(521, 105))) == 2, 6), "three cameras show side by side, live");
                         settings.MultiZoom[0] = 300;
-                        Check(log, Wait(() => { var c = studio.SampleOutput(119, 60); return c.R > 200 && c.G > 200 && c.B > 200; }, 5), "a side by side window can be zoomed in");
+                        Check(log, Wait(() => { var c = studio.SampleOutput(119, 105); return c.R > 200 && c.G > 200 && c.B > 200; }, 5), "a side by side window can be zoomed in");
                         studio.MultiOn = false;
                         Check(log, Wait(() => Dominant(studio) == 2, 5), "going back from side by side shows the camera again");
                         settings.MultiZoom[0] = 100;
