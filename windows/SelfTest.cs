@@ -269,7 +269,7 @@ namespace MultiCam
                         layers.RefreshAnnouncement();
                         Check(log, Wait(() => { var c = studio.SampleOutput(103, 58); return MaxChannel(c) < 30; }, 5), "whole camera picture shows with black bars");
                         studio.Select(green);
-                        Check(log, Wait(() => ColorOf(Rgb(studio.SampleOutput(103, 110))) == 1, 5), "another camera can be switched in beside the words");
+                        Check(log, Wait(() => ColorOf(Rgb(studio.SampleOutput(50, 177))) == 1, 5), "another camera can be switched in beside the words");
                         studio.Select(blue);
                         settings.SplitFit = false; settings.AnnounceColor = 0x141C38;
                         layers.HideSlide();
