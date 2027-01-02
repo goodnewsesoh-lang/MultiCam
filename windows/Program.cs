@@ -3,12 +3,18 @@ using System.Reflection;
 using System.Threading;
 using System.Windows.Forms;
 
+#if !PERSONAL_BUILD
 [assembly: AssemblyTitle("MultiCam")]
 [assembly: AssemblyProduct("MultiCam")]
 [assembly: AssemblyVersion("1.0.0.0")]
+#endif
 
 namespace MultiCam
 {
+#if !PERSONAL_BUILD
+    // This is the public MultiCam.exe: phones + EasyWorship only. The Movie Dashboard and Real
+    // Cameras modes live in the separate, personal-only build (see PersonalProgram.cs) and are not
+    // part of this entry point, so they can never end up in the public download.
     static class Program
     {
         [STAThread]
@@ -53,4 +59,5 @@ namespace MultiCam
             return 0;
         }
     }
+#endif
 }

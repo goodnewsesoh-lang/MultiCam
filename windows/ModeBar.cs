@@ -8,22 +8,33 @@ namespace MultiCam
 {
     public enum AppMode { Studio, Dashboard, Real }
 
-    /// <summary>A thin strip across the top letting the user switch between the three MultiCam modes.</summary>
+    public struct ModeBarItem
+    {
+        public AppMode Mode;
+        public string Label;
+        public ModeBarItem(AppMode mode, string label) { Mode = mode; Label = label; }
+    }
+
+    /// <summary>A thin strip across the top letting the user switch between modes. Which modes it
+    /// offers is passed in by whoever hosts it, so the public build and the personal build can each
+    /// show only the modes that belong to them.</summary>
     public class ModeBar : Control
     {
         class Hit { public Rectangle Area; public Action Click; }
 
         readonly List<Hit> hits = new List<Hit>();
         readonly Font bold = new Font("Segoe UI", 10f, FontStyle.Bold);
+        readonly ModeBarItem[] items;
         public AppMode Mode { get; private set; }
         public event Action<AppMode> ModeChanged;
 
-        public ModeBar()
+        public ModeBar(params ModeBarItem[] modes)
         {
             SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer |
                      ControlStyles.UserPaint | ControlStyles.ResizeRedraw | ControlStyles.Selectable, true);
             BackColor = Theme.Background;
             Height = 44;
+            items = modes;
         }
 
         public void SetMode(AppMode mode)
@@ -49,12 +60,6 @@ namespace MultiCam
             var g = e.Graphics;
             g.SmoothingMode = SmoothingMode.AntiAlias;
             g.Clear(Theme.Background);
-
-            var items = new[] {
-                new { Mode = AppMode.Studio, Label = "Studio  (phones + EasyWorship)" },
-                new { Mode = AppMode.Dashboard, Label = "Movie Dashboard" },
-                new { Mode = AppMode.Real, Label = "Real Cameras" }
-            };
 
             int x = 16, y = 6, h = Height - 12;
             foreach (var item in items)
