@@ -132,7 +132,7 @@ namespace MultiCam
         readonly List<Hit> hits = new List<Hit>();
         readonly FfmpegCamera[] cameras = new FfmpegCamera[SlotCount];
         readonly Settings settings;
-        readonly Timer refresh = new Timer();
+        readonly System.Windows.Forms.Timer refresh = new System.Windows.Forms.Timer();
         Point mouse = new Point(-1, -1);
         string ffmpegPath;
 
