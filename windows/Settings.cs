@@ -65,6 +65,12 @@ namespace MultiCam
         public int Transition;
         public int TransitionMs = 400;
 
+        // real camera viewer (RealViewer.cs): names/addresses of up to RealViewer.SlotCount real cameras,
+        // and the password that protects switching into that mode
+        public string[] RealCamName = new string[RealViewer.SlotCount];
+        public string[] RealCamUrl = new string[RealViewer.SlotCount];
+        public string RealModePasswordHash = "";
+
         public static Color FromRgb(int rgb) { return Color.FromArgb(255, (rgb >> 16) & 255, (rgb >> 8) & 255, rgb & 255); }
         public static int ToRgb(Color c) { return (c.R << 16) | (c.G << 8) | c.B; }
 
@@ -153,6 +159,14 @@ namespace MultiCam
                             case "announcesplit": s.AnnounceSplit = on; break;
                             case "transition": if (n != int.MinValue) { s.Transition = Clamp(n, 0, 6); s.Fade = s.Transition != 0; } break;
                             case "transitionms": if (n != int.MinValue) s.TransitionMs = Clamp(n, 100, 3000); break;
+                            case "realpasswordhash": s.RealModePasswordHash = value; break;
+                            default:
+                                for (int slot = 0; slot < RealViewer.SlotCount; slot++)
+                                {
+                                    if (key == "realcam" + slot + "name") s.RealCamName[slot] = value;
+                                    if (key == "realcam" + slot + "url") s.RealCamUrl[slot] = value;
+                                }
+                                break;
                         }
                     }
                     if (line.StartsWith("part="))
@@ -221,7 +235,11 @@ namespace MultiCam
                     "splitfit=" + (SplitFit ? "1" : "0"),
                     "announcesplit=" + (AnnounceSplit ? "1" : "0"),
                     "transition=" + Transition,
-                    "transitionms=" + TransitionMs });
+                    "transitionms=" + TransitionMs,
+                    "realpasswordhash=" + (RealModePasswordHash ?? ""),
+                    "realcam0name=" + (RealCamName[0] ?? ""), "realcam0url=" + (RealCamUrl[0] ?? ""),
+                    "realcam1name=" + (RealCamName[1] ?? ""), "realcam1url=" + (RealCamUrl[1] ?? ""),
+                    "realcam2name=" + (RealCamName[2] ?? ""), "realcam2url=" + (RealCamUrl[2] ?? "") });
             }
             catch (Exception) { /* settings are a convenience only */ }
         }

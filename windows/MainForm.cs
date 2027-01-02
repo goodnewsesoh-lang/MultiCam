@@ -25,6 +25,10 @@ namespace MultiCam
         readonly Settings settings;
         readonly Recorder recorder;
         readonly Canvas canvas;
+        readonly FakeDashboard dashboard;
+        readonly RealViewer realViewer;
+        readonly ModeBar modeBar;
+        readonly Panel content = new Panel { Dock = DockStyle.Fill };
         readonly Timer refresh = new Timer();
 
         public MainForm(Studio studio, Settings settings, Recorder recorder)
@@ -42,11 +46,38 @@ namespace MultiCam
             try { Icon = Icon.ExtractAssociatedIcon(Application.ExecutablePath); } catch (Exception) { }
 
             canvas = new Canvas(studio, settings, recorder) { Dock = DockStyle.Fill };
-            Controls.Add(canvas);
+            dashboard = new FakeDashboard { Dock = DockStyle.Fill, Visible = false };
+            realViewer = new RealViewer(settings) { Dock = DockStyle.Fill, Visible = false };
+            content.Controls.Add(realViewer);
+            content.Controls.Add(dashboard);
+            content.Controls.Add(canvas);
+
+            modeBar = new ModeBar { Dock = DockStyle.Top };
+            modeBar.ModeChanged += SwitchMode;
+            modeBar.SetMode(AppMode.Studio);
+
+            Controls.Add(content);
+            Controls.Add(modeBar);
 
             refresh.Interval = 80;
-            refresh.Tick += delegate { if (WindowState != FormWindowState.Minimized) canvas.Invalidate(); };
+            refresh.Tick += delegate
+            {
+                if (WindowState == FormWindowState.Minimized) return;
+                if (modeBar.Mode == AppMode.Studio) canvas.Invalidate();
+            };
             refresh.Start();
+        }
+
+        void SwitchMode(AppMode mode)
+        {
+            if (mode == AppMode.Real && modeBar.Mode != AppMode.Real)
+            {
+                if (!PasswordGate.Unlock(this, settings)) return;
+            }
+            canvas.Visible = mode == AppMode.Studio;
+            dashboard.Visible = mode == AppMode.Dashboard;
+            realViewer.Visible = mode == AppMode.Real;
+            modeBar.SetMode(mode);
         }
 
         protected override void OnShown(EventArgs e)
@@ -83,6 +114,8 @@ namespace MultiCam
 
         protected override bool ProcessCmdKey(ref Message msg, Keys keyData)
         {
+            // These shortcuts drive the Studio canvas only; leave plain typing alone in the other two modes.
+            if (modeBar.Mode != AppMode.Studio) return base.ProcessCmdKey(ref msg, keyData);
             // While a message is being typed, the keys belong to the text box.
             if (canvas.TypingInBox) return base.ProcessCmdKey(ref msg, keyData);
             if (keyData >= Keys.D0 && keyData <= Keys.D9) { Number(keyData - Keys.D0); return true; }
